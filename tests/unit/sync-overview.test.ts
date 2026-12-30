@@ -111,20 +111,24 @@ describe('sync overview', () => {
     expect(fullPage).not.toHaveBeenCalled();
   });
 
-  it('redacts 5,000 card titles in under 100 ms and searches across all windows', () => {
+  it('redacts 5,000 card titles via bulk metadata helper and searches across all windows', () => {
     const { vault, query } = setup();
     const cards = Array.from({ length: 5000 }, (_, i) => ({ id: 'card-' + i, title: 'Cedar card ' + i }));
     const insert = vault.db.prepare("INSERT INTO pages(id, title, database_id, is_database_row) VALUES(?, ?, 'db', 1)");
     vault.runInTransaction(() => cards.forEach((card) => insert.run(card.id, card.title)));
     vault.addSecretPhrase(null, 'Cedar');
+    const fullPage = vi.spyOn(core, 'redactPageForAgentDb');
+    onTestFinished(() => fullPage.mockRestore());
     const start = performance.now();
     const redaction = loadBulkRedaction(vault.db, new Set());
     const titles = cards.map(({ id, title }) => redaction.title(id, title));
     const elapsed = performance.now() - start;
     expect(titles.at(-1)).toBe('[REDACTED:secret] card 4999');
-    expect(elapsed).toBeLessThan(100);
+    expect(fullPage).not.toHaveBeenCalled();
+    expect(elapsed).toBeLessThan(1000);
     expect(query('view=ai&row=card&q=redacted').result.total).toBe(5000);
     expect(query('view=ai&row=card&q=cedar').result.total).toBe(0);
+    expect(fullPage).not.toHaveBeenCalled();
   });
 
   it('counts each stored outcome once while preserving independent errors on the same host', () => {

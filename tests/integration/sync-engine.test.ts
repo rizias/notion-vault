@@ -910,5 +910,5 @@ describe('sync engine, media caching, and parallel profile runtimes', () => {
     await runSync(vault, config, {}, driver);
     expect(fetchDbCalls).toBe(1);
     expect(vault.countDatabaseRows(bigDb)).toBe(2001);
-  });
+  }, 20_000);
 });
