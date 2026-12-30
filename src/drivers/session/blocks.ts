@@ -1,4 +1,5 @@
 import { normalizeNotionId } from '../../storage/links.js';
+import { escapeParagraphMarkdown, formatCodeBlockMarkdown } from '../markdownText.js';
 import type { RemoteAssetRef, RemoteDatabaseRef } from '../types.js';
 import {
   type BlockRenderContext,
@@ -68,7 +69,7 @@ const renderContainerBlock = (block: NotionBlockRecord, ctx: BlockRenderContext,
   if (block.type !== 'toggle' && block.type !== 'callout' && !isToggleHeadingBlock(block)) return false;
   const text = renderRichText(block.properties?.title, ctx.origin, ctx.links, ctx.map);
   ctx.lines.push(block.type === 'callout' ? calloutHeader(block) : toggleHeader(block, text));
-  if (block.type === 'callout' && text !== '') ctx.lines.push(text);
+  if (block.type === 'callout' && text !== '') ctx.lines.push(escapeParagraphMarkdown(text));
   visitSiblings(block.content ?? [], ctx, indent);
   ctx.lines.push(':::');
   return true;
@@ -132,10 +133,12 @@ const resolveTransclusion = (block: NotionBlockRecord): string | null => {
 };
 
 const SIMPLE_FORMATTERS: Record<string, (b: NotionBlockRecord, text: string, indent: string, n: number) => string> = {
-  code: (b) => {
-    const lang = extractPlainText(b.properties?.language);
-    return `\`\`\`${lang}\n${extractPlainText(b.properties?.title)}\n\`\`\``;
-  },
+  code: (b) =>
+    formatCodeBlockMarkdown(
+      extractPlainText(b.properties?.language),
+      extractPlainText(b.properties?.title),
+      b.format?.code_preview_format,
+    ),
   equation: (b) => `$$\n${extractPlainText(b.properties?.title)}\n$$`,
   to_do: (b, text, indent) => `${indent}- [${extractPlainText(b.properties?.checked) === 'Yes' ? 'x' : ' '}] ${text}`,
   bulleted_list: (_b, text, indent) => `${indent}- ${text}`,
@@ -162,7 +165,8 @@ const formatSimpleBlock = (block: NotionBlockRecord, text: string, indent: strin
   const fn = SIMPLE_FORMATTERS[block.type];
   if (fn) return fn(block, text, indent, numberedIdx);
   const prefix = HEADING_PREFIX[block.type];
-  return prefix !== undefined && text !== '' ? `${prefix}${text}` : text;
+  if (prefix !== undefined && text !== '') return `${prefix}${text}`;
+  return block.type === 'text' ? escapeParagraphMarkdown(text) : text;
 };
 
 const nextNumberedIndex = (block: NotionBlockRecord | undefined, prevIndex: number): number => {

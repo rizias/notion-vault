@@ -2,8 +2,8 @@ import type { Env, MarkdownIt as MarkdownItInstance, Token } from 'markdown-it';
 import { parseAssetImageUrl, renderFileCardPrefix, renderImageCardHtml } from './media.js';
 import {
   highlightCode,
-  normalizeCodeLanguage,
   NOTION_COLOR_SET,
+  parseCodeFenceInfo,
   plainTextFromTokens,
   renderKatexSafe,
   safeEmbedIframeUrl,
@@ -120,14 +120,26 @@ export const registerWidgetRenderers = (md: MarkdownItInstance): void => {
   const esc = md.utils.escapeHtml.bind(md.utils);
   md.renderer.rules.fence = (tokens, idx, _opts, rawEnv) => {
     const info = tokens[idx]?.info ? md.utils.unescapeAll(tokens[idx].info).trim() : '';
+    const parsed = parseCodeFenceInfo(info);
     const raw = tokens[idx]?.content ?? '';
-    const highlighted = highlightCode(raw, info) || esc(raw);
-    const langLabel = info || getRenderEnv(rawEnv).labels.codePlaintext;
-    const cssLang = normalizeCodeLanguage(info).replace(/[^a-z0-9_-]/g, '') || 'plaintext';
+    const highlighted = highlightCode(raw, parsed.cssLang) || esc(raw);
+    const langLabel = parsed.displayLang || getRenderEnv(rawEnv).labels.codePlaintext;
+    const escapedLang = esc(parsed.cssLang);
+    if (parsed.mermaidMode !== null) {
+      const mode = parsed.mermaidMode;
+      return (
+        `<div class="nv-code-block nv-mermaid-block" data-mermaid-mode="${mode}"><div class="nv-code-head">` +
+        `<span class="nv-code-lang">${esc(langLabel)}</span>` +
+        `<span class="nv-slot-code-actions" data-mermaid-mode="${mode}"></span></div>` +
+        `<div class="nv-mermaid-body">` +
+        `<pre class="nv-mermaid-code"><code class="hljs language-${escapedLang}">${highlighted}</code></pre>` +
+        `<div class="nv-slot-mermaid-diagram not-prose"></div></div></div>\n`
+      );
+    }
     return (
       `<div class="nv-code-block"><div class="nv-code-head">` +
       `<span class="nv-code-lang">${esc(langLabel)}</span><span class="nv-slot-code-actions"></span></div>` +
-      `<pre><code class="hljs language-${esc(cssLang)}">${highlighted}</code></pre></div>\n`
+      `<pre><code class="hljs language-${escapedLang}">${highlighted}</code></pre></div>\n`
     );
   };
   md.renderer.rules.nv_task_checkbox = (tokens, idx) => {

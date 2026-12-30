@@ -51,7 +51,10 @@ via `POST /api/pages/:id/sync` when a pasted Notion URL or UUID is not synced lo
 dynamic inline `[[TOC]]` and sidebar TOC, backlinks, metadata strip formatted in the user's local timezone
 (`Intl.DateTimeFormat`) above a divider with deduplicated single page title and icon below without overlapping covers,
 Notion-tight `7px` horizontal divider (`<hr>`) and quote margins, database Table/Board/List/Calendar/Gallery views, `highlight.js` code highlighting with line
-wrapping enabled by default and a wrap toggle, `katex` math rendering, multi-column layouts, embeds, click-to-reveal
+wrapping enabled by default and a wrap toggle, Mermaid diagram code blocks with Lezer syntax highlighting, interactive
+`Code` / `Code + Diagram` / `Diagram` view switching honoring Notion's saved mode (defaulting to `Code + Diagram` when
+unset), dark/light theme sync, and toggle-safe lazy rendering, `katex` math rendering, multi-column layouts, embeds,
+click-to-reveal
 secrets, Reader text-selection popover to hide arbitrary classified phrases from AI (page or global scope, highlighted
 for human viewing with one-click unhide and Undo), inline file/image cards with download and Hide-from-AI controls, lazy
 `.thumb.webp` thumbnails (`> 150 KB` or `> 1200 px`), targeted `viewed_at` updates, split CodeMirror 6 Markdown editor

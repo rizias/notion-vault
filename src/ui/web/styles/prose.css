@@ -217,6 +217,47 @@
     word-break: normal;
   }
 
+  .nv-mermaid-block[data-mermaid-mode='code'] .nv-slot-mermaid-diagram {
+    display: none;
+  }
+
+  .nv-mermaid-block[data-mermaid-mode='preview'] .nv-mermaid-code {
+    display: none;
+  }
+
+  .nv-mermaid-block[data-mermaid-mode='split'] .nv-slot-mermaid-diagram {
+    border-top: 1px solid var(--border);
+  }
+
+  .nv-slot-mermaid-diagram {
+    background: var(--bg);
+    padding: 16px;
+    overflow-x: auto;
+  }
+
+  .nv-mermaid-svg {
+    display: flex;
+    justify-content: center;
+    min-width: 0;
+  }
+
+  .nv-mermaid-svg svg {
+    max-width: 100%;
+    height: auto;
+    display: block;
+  }
+
+  .nv-mermaid-error {
+    padding: 10px 12px;
+    border-radius: var(--radius);
+    background: var(--c-red-bg);
+    color: var(--c-red-fg);
+    font-size: 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
   .nv-inline-toc {
     display: flex;
     flex-direction: column;

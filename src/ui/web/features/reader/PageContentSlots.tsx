@@ -9,9 +9,11 @@ import { Badge } from '@web/components/ui/badge.tsx';
 import { Button } from '@web/components/ui/button.tsx';
 import { Checkbox } from '@web/components/ui/checkbox.tsx';
 import { cn } from '@web/lib/utils.ts';
+import { MermaidModeControls, type MermaidViewMode, parseMermaidMode } from './MermaidDiagram.tsx';
 
 export type WidgetSlot =
   | { kind: 'code'; el: Element }
+  | { kind: 'mermaid'; el: Element }
   | { kind: 'secret-block'; el: Element }
   | { kind: 'secret-inline'; el: Element }
   | { kind: 'task-checkbox'; el: Element; checked: boolean }
@@ -51,6 +53,9 @@ const localizeAssetReason = (reason: string, t: TFunction): string => {
 export function CodeActionsWidget({ host }: { host: Element }) {
   const { t } = useTranslation();
   const [wrapped, setWrapped] = useState(true);
+  const [mermaidMode, setMermaidMode] = useState<MermaidViewMode | null>(() =>
+    parseMermaidMode(host.getAttribute('data-mermaid-mode')),
+  );
   const { copied, copy } = useCopyFeedback();
 
   const toggleWrap = () => {
@@ -59,22 +64,30 @@ export function CodeActionsWidget({ host }: { host: Element }) {
     setWrapped(!block.classList.toggle('is-nowrap'));
   };
 
+  const changeMermaidMode = (next: MermaidViewMode) => {
+    host.closest('.nv-mermaid-block')?.setAttribute('data-mermaid-mode', next);
+    setMermaidMode(next);
+  };
+
   const handleCopy = () => {
     copy(host.closest('.nv-code-block')?.querySelector('code')?.textContent ?? '');
   };
 
   return (
-    <span className="inline-flex items-center gap-1">
-      <Button
-        variant="ghost"
-        size="xs"
-        className="nv-wrap-code"
-        data-wrapped={wrapped ? '1' : '0'}
-        onClick={toggleWrap}
-      >
-        <WrapText />
-        {wrapped ? t('codeWrapOn') : t('codeWrapOff')}
-      </Button>
+    <span className="inline-flex flex-wrap items-center gap-1">
+      {mermaidMode !== null && <MermaidModeControls mode={mermaidMode} onModeChange={changeMermaidMode} />}
+      {mermaidMode !== 'preview' && (
+        <Button
+          variant="ghost"
+          size="xs"
+          className="nv-wrap-code"
+          data-wrapped={wrapped ? '1' : '0'}
+          onClick={toggleWrap}
+        >
+          <WrapText />
+          {wrapped ? t('codeWrapOn') : t('codeWrapOff')}
+        </Button>
+      )}
       <Button variant="ghost" size="xs" className="nv-copy-code" onClick={handleCopy}>
         {copied ? <Check /> : <Copy />}
         {copied ? t('copied') : t('copy')}

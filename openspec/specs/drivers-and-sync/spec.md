@@ -55,12 +55,23 @@ Both drivers SHALL render `toggle`, `callout` (with color), `equation`, `column_
 `synced_block`, `embed`/`bookmark`/`link_preview`, internal Notion page links (`notion-page:<uuid>`),
 `table_of_contents`, and `breadcrumb` blocks without dropping nested child content. Both drivers SHALL paginate huge
 databases (`syncRecordValuesMain` hydration in `session`, `start_cursor` loop in `official-api`). Unknown future Notion
-block types SHALL preserve any text properties and traverse child blocks safely.
+block types SHALL preserve any text properties and traverse child blocks safely. The `session` driver SHALL preserve
+`format.code_preview_format` (`preview`, `split_view` -> `split`, `code`) on Mermaid code blocks as
+`mode=<preview|split|code>` in the fence info string (omitting `mode=` when Notion leaves it unset). Both drivers SHALL
+escape Markdown block-start markers (such as literal `-`, `1.`, `# `, `>`, and `---`) in plain `text` / `paragraph`
+blocks and callout body lines so they render as literal paragraphs rather than empty lists or horizontal rules.
 
 #### Scenario: Unknown future block preserves text
 
 - WHEN a synced page contains an unrecognized Notion block type with text content
 - THEN the driver emits the text content and traverses child blocks without failing the page sync
+
+#### Scenario: Mermaid code block preserves Notion preview format and literal dash stays a paragraph
+
+- WHEN a synced page contains a Mermaid `code` block with `format.code_preview_format: "preview"` and a plain `text`
+  block containing `"-"`
+- THEN the `session` driver emits ` ```Mermaid mode=preview ` for the diagram block and `\-` for the plain-text
+  dash block so Markdown renders `<p>-</p>` with no list element
 
 ### Requirement: Untitled inline databases and adjacent text formatting
 

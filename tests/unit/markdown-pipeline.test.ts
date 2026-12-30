@@ -7,6 +7,7 @@ import {
   projectVisibleMarkdown,
   renderPageMarkdown,
   rewriteMarkdownOutsideCode,
+  transformCleanExportHtmlFragment,
 } from '../../src/markdown/index.js';
 
 describe('src/markdown unified pipeline', () => {
@@ -334,5 +335,43 @@ describe('attachment availability in page markdown', () => {
     expect(html).toContain('<img src="/api/assets/sample?thumb=1" alt="Caption" loading="lazy"');
     expect(html).toContain('data-full-src="/api/assets/sample"');
     expect(html).toContain('<figcaption class="nv-media-caption">Caption</figcaption>');
+  });
+});
+
+describe('Mermaid fences and escaped dash projection', () => {
+  it.each([
+    ['```Mermaid\nflowchart TD\nA-->B\n```', 'split'],
+    ['```Mermaid mode=preview\nflowchart TD\nA-->B\n```', 'preview'],
+    ['```Mermaid mode=split\nflowchart TD\nA-->B\n```', 'split'],
+    ['```Mermaid mode=code\nflowchart TD\nA-->B\n```', 'code'],
+  ])('renders Mermaid fence mode cleanly without raw interactive HTML: %s', (md, expectedMode) => {
+    const { html } = renderPageMarkdown(md);
+    expect(html).toContain(`class="nv-code-block nv-mermaid-block" data-mermaid-mode="${expectedMode}"`);
+    expect(html).toContain('<span class="nv-code-lang">Mermaid</span>');
+    expect(html).toContain(`data-mermaid-mode="${expectedMode}"`);
+    expect(html).toContain('nv-slot-mermaid-diagram');
+    expect(html).toContain('hljs-keyword');
+    expect(html).not.toMatch(/<(?:button|svg|input|select|textarea|dialog)\b/i);
+  });
+
+  it('highlights Mermaid sequence syntax and cleans diagram slot on HTML export', () => {
+    const src = 'sequenceDiagram\nactor user as Пользователь\nparticipant api as Сервис\nuser ->> api: Запрос';
+    const { html } = renderPageMarkdown(`\`\`\`Mermaid mode=preview\n${src}\n\`\`\``);
+    expect(html).toContain('hljs-keyword');
+    expect(html).toContain('hljs-variable');
+    expect(html).toContain('hljs-string');
+    const highlighted = highlightSecretPhrasesHtml(html, [{ id: 'p-1', pageId: 'p1', phrase: 'Запрос' }]);
+    expect(highlighted).toContain('class="nv-secret-phrase"');
+    const exported = transformCleanExportHtmlFragment(html, {
+      resolvePageLink: () => ({ kind: 'plain' }),
+      resolveAsset: () => null,
+    });
+    expect(exported).not.toContain('nv-slot-mermaid-diagram');
+    expect(exported).not.toContain('data-mermaid-mode');
+    expect(exported).toContain('hljs-keyword');
+  });
+
+  it('projects escaped literal dash paragraph back to dash', () => {
+    expect(projectVisibleMarkdown('\\-').text).toBe('-');
   });
 });

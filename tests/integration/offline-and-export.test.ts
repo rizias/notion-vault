@@ -5,8 +5,11 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import { downloadAndCachePageMedia, pageMediaCacheDir, pageMediaCacheKey } from '../../src/assets/pageMedia.js';
 import { commitStagedBlob, generateLazyThumbnail, stageAssetBytes } from '../../src/assets/store.js';
 import { type OfficialRenderTarget, renderOfficialBlocks } from '../../src/drivers/official/blocks.js';
+import { renderNotionBlocksToMarkdown } from '../../src/drivers/session/blocks.js';
 import { exportFullVault, exportRedactedVault } from '../../src/export/exporter.js';
+import { renderSinglePageHtml } from '../../src/export/htmlExporter.js';
 import { rewriteExportLinks } from '../../src/export/exportMarkdown.js';
+import { renderPageMarkdown } from '../../src/markdown/index.js';
 import { AgentReadView } from '../../src/secrets/agentReadView.js';
 import { isAssetEffectivelySecretDb, isDatabaseEffectivelyLocked } from '../../src/secrets/policy.js';
 import { redactPageForAgentDb } from '../../src/secrets/redactionCore.js';
@@ -314,5 +317,82 @@ describe('offline media fallback, caching validation, and export pruning', () =>
     vault.setBlockHidden('p-cnt', 'tbl', true);
     expect(vault.listAssetsForPage('p-cnt').map((a) => isAssetEffectivelySecretDb(vault.db, a))).toEqual([true]);
     expect(isDatabaseEffectivelyLocked(vault.db, 'tbl')).toBe(true);
+  });
+
+  it('round-trips session Mermaid preview modes and literal dash blocks through vault rendering', () => {
+    makeTempHome('nv-mermaid-rt-');
+    const { vault } = openTestVault();
+    const doc = renderNotionBlocksToMarkdown(
+      'p-mmd',
+      {
+        block: {
+          'p-mmd': { id: 'p-mmd', type: 'page', content: ['t-1', 'c-1', 'c-2'] },
+          't-1': {
+            id: 't-1',
+            type: 'sub_header',
+            format: { toggleable: true },
+            properties: { title: [['Flow']] },
+            content: ['d-1'],
+          },
+          'd-1': { id: 'd-1', type: 'text', properties: { title: [['-']] } },
+          'c-1': {
+            id: 'c-1',
+            type: 'code',
+            properties: { language: [['Mermaid']], title: [['flowchart TD\nA-->B']] },
+            format: { code_preview_format: 'preview' },
+          },
+          'c-2': {
+            id: 'c-2',
+            type: 'code',
+            properties: { language: [['Mermaid']], title: [['sequenceDiagram\nA->>B: Hi']] },
+            format: { code_preview_format: 'split_view' },
+          },
+        },
+        collection: {},
+      },
+      'https://example.test',
+    );
+    vault.upsertPage(makeSeedPage({ id: 'p-mmd', title: 'Mermaid RT', localMarkdown: doc.markdown }));
+    const saved = vault.getPage('p-mmd');
+    const html = renderPageMarkdown(saved?.localMarkdown ?? '').html;
+    expect(html).toContain('<p>-</p>');
+    expect(html).not.toContain('<ul>');
+    expect(html).toContain('data-mermaid-mode="preview"');
+    expect(html).toContain('data-mermaid-mode="split"');
+    expect(html).toContain('hljs-keyword');
+  });
+
+  it('strips Mermaid diagram slots in clean HTML export while keeping syntax-highlighted code', () => {
+    makeTempHome('nv-mermaid-clean-html-');
+    const { config, vault } = openTestVault();
+    const md = '```Mermaid mode=preview\nsequenceDiagram\nactor u as User\nu->>s: Request\n```\n\n\\-';
+    vault.upsertPage(makeSeedPage({ id: 'p-html-c', title: 'Clean Mermaid', localMarkdown: md }));
+    const result = renderSinglePageHtml(vault.db, config.paths, {
+      pageId: 'p-html-c',
+      mode: 'clean',
+      language: 'en',
+    });
+    expect(result.html).toContain('hljs-keyword');
+    expect(result.html).not.toContain('nv-slot-mermaid-diagram');
+    expect(result.html).not.toContain('data-mermaid-mode');
+    expect(result.html).toContain('<p>-</p>');
+    expect(result.html).not.toContain('<ul>');
+  });
+
+  it('keeps syntax-highlighted Mermaid code and literal dash in original HTML export', () => {
+    makeTempHome('nv-mermaid-orig-html-');
+    const { config, vault } = openTestVault();
+    const md = '```Mermaid mode=code\nflowchart LR\nStart-->End\n```\n\n\\-';
+    vault.upsertPage(makeSeedPage({ id: 'p-html-o', title: 'Orig Mermaid', localMarkdown: md }));
+    const result = renderSinglePageHtml(vault.db, config.paths, {
+      pageId: 'p-html-o',
+      mode: 'original',
+      language: 'en',
+    });
+    expect(result.html).toContain('hljs-keyword');
+    expect(result.html).toContain('Start');
+    expect(result.html).not.toContain('nv-slot-mermaid-diagram');
+    expect(result.html).toContain('<p>-</p>');
+    expect(result.html).not.toContain('<ul>');
   });
 });

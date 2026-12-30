@@ -3,6 +3,7 @@ import katex from 'katex';
 import type { MarkdownIt as MarkdownItInstance } from 'markdown-it';
 import { collectCodeLineRanges } from './codeRanges.js';
 import { NOTION_COLOR_SET, plainTextFromTokens, registerRichInlineRules } from './inlineRules.js';
+import { highlightMermaidCode } from './mermaidHighlight.js';
 
 export { NOTION_COLOR_SET, plainTextFromTokens, registerRichInlineRules };
 
@@ -50,6 +51,49 @@ const NOTION_LANG_ALIASES: Record<string, string> = {
   shell: 'bash',
   properties: 'properties',
   'java properties': 'properties',
+  mmd: 'mermaid',
+};
+
+export type MermaidViewMode = 'code' | 'split' | 'preview';
+
+export interface ParsedCodeFenceInfo {
+  displayLang: string;
+  cssLang: string;
+  mermaidMode: MermaidViewMode | null;
+}
+
+const MERMAID_MODE_RE = /^mode=(code|split|preview)$/i;
+
+const escapeHtmlBasic = (raw: string): string =>
+  raw
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+
+const parseMermaidModeToken = (raw: string): MermaidViewMode | null => {
+  const lower = raw.toLowerCase();
+  if (lower === 'code' || lower === 'split' || lower === 'preview') return lower;
+  return null;
+};
+
+export const parseCodeFenceInfo = (info: string): ParsedCodeFenceInfo => {
+  const parts = info.trim().split(/\s+/).filter(Boolean);
+  let parsedMode: MermaidViewMode | null = null;
+  const langParts: string[] = [];
+  for (const part of parts) {
+    const modeMatch = MERMAID_MODE_RE.exec(part);
+    if (modeMatch?.[1] && parsedMode === null) {
+      parsedMode = parseMermaidModeToken(modeMatch[1]);
+      continue;
+    }
+    langParts.push(part);
+  }
+  const displayLang = langParts.join(' ');
+  const cssLang = normalizeCodeLanguage(displayLang).replace(/[^a-z0-9_-]/g, '') || 'plaintext';
+  const mermaidMode = cssLang === 'mermaid' ? (parsedMode ?? 'split') : null;
+  return { displayLang, cssLang, mermaidMode };
 };
 
 const JAVA_STRUCTURE_RE =
@@ -78,6 +122,7 @@ export const normalizeCodeLanguage = (lang: string): string => {
 export const highlightCode = (code: string, lang: string): string => {
   const resolved = normalizeCodeLanguage(lang);
   if (resolved === '') return '';
+  if (resolved === 'mermaid') return highlightMermaidCode(code, escapeHtmlBasic);
   const target = resolved === 'java' && looksLikePropertiesFile(code) ? 'properties' : resolved;
   if (!hljs.getLanguage(target)) return '';
   try {

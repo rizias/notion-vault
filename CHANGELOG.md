@@ -6,6 +6,14 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+### Added
+
+- Interactive Mermaid diagrams with syntax highlighting and Code / Split / Diagram view modes.
+
+### Fixed
+
+- Plain-text dash placeholders now stay literal dashes instead of turning into empty lists.
+
 ## [0.1.1] — 2026-12-30
 
 ### Fixed

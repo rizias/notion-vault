@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { type OfficialRenderTarget, renderOfficialBlocks } from '../../src/drivers/official/blocks.js';
 import { joinRichText } from '../../src/drivers/official/properties.js';
 import { type BlockRenderContext, renderDatabaseBlock } from '../../src/drivers/session/blockMedia.js';
+import { renderNotionBlocksToMarkdown } from '../../src/drivers/session/blocks.js';
 import { renderRichText } from '../../src/drivers/session/richText.js';
+import { renderPageMarkdown } from '../../src/markdown/index.js';
 
 const origin = 'https://example.test';
 const id = '00000000-0000-4000-8000-000000000abc';
@@ -126,5 +128,90 @@ describe('untitled inline database blocks', () => {
     renderOfficialBlocks([{ id, type: 'child_database', child_database: {} }], target);
     expect(target.databases[0]).toMatchObject({ id, title: '' });
     expect(target.lines).toEqual([`:::database ${id}`]);
+  });
+});
+
+describe('Mermaid preview formats and literal plain-text markers', () => {
+  it.each([
+    ['preview', '```Mermaid mode=preview\ngraph TD\nA-->B\n```'],
+    ['split_view', '```Mermaid mode=split\ngraph TD\nA-->B\n```'],
+    ['code', '```Mermaid mode=code\ngraph TD\nA-->B\n```'],
+    [undefined, '```Mermaid\ngraph TD\nA-->B\n```'],
+  ])('preserves Notion code_preview_format=%s on Mermaid code blocks', (previewFormat, expected) => {
+    const rendered = renderNotionBlocksToMarkdown(
+      'root-1',
+      {
+        block: {
+          'root-1': { id: 'root-1', type: 'page', content: ['code-1'] },
+          'code-1': {
+            id: 'code-1',
+            type: 'code',
+            properties: { language: [['Mermaid']], title: [['graph TD\nA-->B']] },
+            format: { code_preview_format: previewFormat },
+          },
+        },
+        collection: {},
+      },
+      origin,
+    );
+    expect(rendered.markdown).toBe(expected);
+  });
+
+  it.each([
+    ['-', '\\-', '<p>-</p>'],
+    ['- note', '\\- note', '<p>- note</p>'],
+    ['1. step', '1\\. step', '<p>1. step</p>'],
+    ['---', '\\---', '<p>---</p>'],
+    ['# tag', '\\# tag', '<p># tag</p>'],
+    ['> quote', '\\> quote', '<p>&gt; quote</p>'],
+    ['**bold** *em* ~~del~~ ++ins++', '**bold** *em* ~~del~~ ++ins++', '<p><strong>bold</strong>'],
+  ])('escapes plain-text session block %s without breaking inline formatting', (raw, expectedMd, expectedHtml) => {
+    const rendered = renderNotionBlocksToMarkdown(
+      'root-2',
+      {
+        block: {
+          'root-2': { id: 'root-2', type: 'page', content: ['toggle-1'] },
+          'toggle-1': {
+            id: 'toggle-1',
+            type: 'sub_header',
+            format: { toggleable: true },
+            properties: { title: [['Flowchart']] },
+            content: ['txt-1'],
+          },
+          'txt-1': { id: 'txt-1', type: 'text', properties: { title: [[raw]] } },
+        },
+        collection: {},
+      },
+      origin,
+    );
+    expect(rendered.markdown).toContain(`\n\n${expectedMd}\n\n:::`);
+    const html = renderPageMarkdown(rendered.markdown).html;
+    expect(html).toContain(expectedHtml);
+    expect(html).not.toContain('<ul>');
+    expect(html).not.toContain('<ol>');
+  });
+
+  it('escapes literal dash paragraph blocks in the official driver', () => {
+    const target: OfficialRenderTarget = {
+      lines: [],
+      children: [],
+      links: new Set(),
+      assets: [],
+      databases: [],
+      blocks: [],
+    };
+    renderOfficialBlocks(
+      [
+        {
+          id: 'p-dash',
+          type: 'paragraph',
+          paragraph: { rich_text: [{ type: 'text', plain_text: '-' }] },
+        },
+      ],
+      target,
+    );
+    expect(target.lines).toEqual(['\\-']);
+    const html = renderPageMarkdown(target.lines.join('\n\n')).html;
+    expect(html.trim()).toBe('<p>-</p>');
   });
 });

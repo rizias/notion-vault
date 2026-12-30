@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { normalizeNotionId } from '../../storage/links.js';
 import { formatImageCaptionMarkdown } from '../imageFormat.js';
+import { escapeParagraphMarkdown, formatCodeBlockMarkdown } from '../markdownText.js';
 import type { RemoteAssetRef, RemoteDatabaseRef } from '../types.js';
 import { isJsonRecord, joinRichText } from './properties.js';
 
@@ -149,7 +150,7 @@ const simpleOfficialLine = (
 ): string | null => {
   if (type === 'code') {
     const codeText = joinRichText(payload.rich_text, target.links, target.origin);
-    return `\`\`\`${stringifyField(payload.language)}\n${codeText}\n\`\`\``;
+    return formatCodeBlockMarkdown(stringifyField(payload.language), codeText);
   }
   const text = extractOfficialText(payload, target);
   if (type === 'equation') return `$$\n${stringifyField(payload.expression)}\n$$`;
@@ -160,7 +161,9 @@ const simpleOfficialLine = (
   if (type === 'table_of_contents') return '[[TOC]]';
   if (type === 'breadcrumb') return '[[BREADCRUMB]]';
   const prefix = OFFICIAL_PREFIXES[type];
-  return prefix !== undefined ? `${prefix}${text}` : text !== '' ? text : null;
+  if (prefix !== undefined) return `${prefix}${text}`;
+  if (text === '') return null;
+  return type === 'paragraph' ? escapeParagraphMarkdown(text) : text;
 };
 
 const renderContainerOfficial = (
@@ -180,7 +183,7 @@ const renderContainerOfficial = (
   const color = typeof payload.color === 'string' && payload.color !== 'default' ? payload.color : '';
   const header = color ? `${icon}|${color}` : icon;
   target.lines.push(block.type === 'toggle' ? `:::toggle ${text}` : `:::callout ${header}`.trim());
-  if (block.type === 'callout' && text !== '') target.lines.push(text);
+  if (block.type === 'callout' && text !== '') target.lines.push(escapeParagraphMarkdown(text));
   renderOfficialBlocks(block.children ?? [], target, depth + 1);
   target.lines.push(':::');
 };

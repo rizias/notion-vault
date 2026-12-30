@@ -1,7 +1,8 @@
 import { markdown } from '@codemirror/lang-markdown';
 import CodeMirror, { type ReactCodeMirrorRef } from '@uiw/react-codemirror';
 import { Lock, Save, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { apiAction, apiJson } from '@web/api/client.ts';
@@ -11,6 +12,8 @@ import { Button } from '@web/components/ui/button.tsx';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@web/components/ui/resizable.tsx';
 
 import { hasUnresolvedConflictMarkers } from '../../../../diff/conflictMarkers.ts';
+import { MermaidDiagramWidget } from '../reader/MermaidDiagram.tsx';
+import { CodeActionsWidget } from '../reader/PageContentSlots.tsx';
 
 interface PageEditorProps {
   pageId: string;
@@ -113,6 +116,29 @@ function EditorToolbar(props: {
   );
 }
 
+function EditorPreviewPane({ html }: { html: string }) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [codeSlots, setCodeSlots] = useState<Element[]>([]);
+  const [mermaidSlots, setMermaidSlots] = useState<Element[]>([]);
+  useLayoutEffect(() => {
+    const root = containerRef.current;
+    if (!root) return;
+    setCodeSlots([...root.querySelectorAll('.nv-slot-code-actions')]);
+    setMermaidSlots([...root.querySelectorAll('.nv-slot-mermaid-diagram')]);
+  }, [html]);
+  return (
+    <>
+      <div
+        ref={containerRef}
+        className="prose prose-neutral dark:prose-invert max-w-none nv-prose flex-1 px-8 py-6"
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+      {codeSlots.map((el, idx) => createPortal(<CodeActionsWidget key={`ec-${idx}`} host={el} />, el))}
+      {mermaidSlots.map((el, idx) => createPortal(<MermaidDiagramWidget key={`em-${idx}`} host={el} />, el))}
+    </>
+  );
+}
+
 function EditorSplitPanes(props: {
   editorRef: React.MutableRefObject<ReactCodeMirrorRef | null>;
   value: string;
@@ -147,10 +173,7 @@ function EditorSplitPanes(props: {
                 {t('privacyLoadError')} {props.previewError}
               </div>
             )}
-            <div
-              className="prose prose-neutral dark:prose-invert max-w-none nv-prose flex-1 px-8 py-6"
-              dangerouslySetInnerHTML={{ __html: props.previewHtml }}
-            />
+            <EditorPreviewPane html={props.previewHtml} />
           </div>
         </ResizablePanel>
       </ResizablePanelGroup>

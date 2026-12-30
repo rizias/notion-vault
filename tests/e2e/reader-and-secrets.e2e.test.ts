@@ -718,4 +718,75 @@ describe('reader attachment status and AI preview', () => {
     expect(await page.locator('article').innerText()).toContain('private-orphan.pdf');
     app.assertClean();
   });
+
+  const MERMAID_AND_DASH_MD = [
+    ':::toggle Flowchart placeholder',
+    '\\-',
+    ':::',
+    '',
+    ':::toggle Diagrams',
+    '```Mermaid mode=preview',
+    'sequenceDiagram',
+    '  participant A as Client',
+    '  participant B as Server',
+    '  A ->> B: Ping',
+    '```',
+    '',
+    '```Mermaid',
+    'flowchart TD',
+    '  Start[Start] --> End[End]',
+    '```',
+    '',
+    '```Mermaid mode=code',
+    'flowchart LR',
+    '  X[One] --> Y[Two]',
+    '```',
+    ':::',
+  ].join('\n');
+
+  const assertMermaidModeToggle = async (codeBlock: Locator): Promise<void> => {
+    expect(await codeBlock.locator('pre.nv-mermaid-code').isVisible()).toBe(true);
+    expect(await codeBlock.locator('.nv-slot-mermaid-diagram').isVisible()).toBe(false);
+    await codeBlock.locator('[data-mermaid-select="preview"]').click();
+    await codeBlock.locator('.nv-mermaid-svg svg').waitFor({ state: 'visible' });
+    expect(await codeBlock.locator('pre.nv-mermaid-code').isVisible()).toBe(false);
+    await codeBlock.locator('[data-mermaid-select="split"]').click();
+    expect(await codeBlock.locator('pre.nv-mermaid-code').isVisible()).toBe(true);
+    expect(await codeBlock.locator('.nv-mermaid-svg svg').isVisible()).toBe(true);
+    await codeBlock.locator('[data-mermaid-select="code"]').click();
+    expect(await codeBlock.locator('.nv-slot-mermaid-diagram').isVisible()).toBe(false);
+  };
+
+  it('renders Mermaid diagrams in Notion modes inside toggles and keeps literal dash paragraphs', async () => {
+    const app = await createE2eApp(browser, {
+      authenticated: true,
+      seed: ({ vault }) => {
+        vault.upsertPage(makeSeedPage({ id: P1, title: 'Mermaid Page', localMarkdown: MERMAID_AND_DASH_MD }));
+      },
+    });
+    onTestFinished(() => app.close());
+    const { page } = app;
+    await page.goto(app.server.url + '/page/' + P1);
+    const dashToggle = page.locator('details.nv-toggle').filter({ hasText: 'Flowchart placeholder' });
+    await dashToggle.locator('summary').click();
+    expect(await dashToggle.locator('p').innerText()).toBe('-');
+    expect(await dashToggle.locator('ul, li').count()).toBe(0);
+    const diagramToggle = page.locator('details.nv-toggle').filter({ hasText: 'Diagrams' });
+    await diagramToggle.locator('summary').click();
+    const blocks = diagramToggle.locator('.nv-mermaid-block');
+    expect(await blocks.count()).toBe(3);
+    await blocks.nth(0).locator('.nv-mermaid-svg svg').waitFor({ state: 'visible' });
+    expect(await blocks.nth(0).locator('pre.nv-mermaid-code').isVisible()).toBe(false);
+    const previewBox = await blocks.nth(0).locator('.nv-mermaid-svg svg').boundingBox();
+    expect(previewBox?.width ?? 0).toBeGreaterThan(40);
+    expect(previewBox?.height ?? 0).toBeGreaterThan(40);
+    await blocks.nth(1).locator('.nv-mermaid-svg svg').waitFor({ state: 'visible' });
+    expect(await blocks.nth(1).locator('pre.nv-mermaid-code').isVisible()).toBe(true);
+    expect(await blocks.nth(1).locator('.hljs-keyword').count()).toBeGreaterThan(0);
+    await assertMermaidModeToggle(blocks.nth(2));
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2)).toBe(true);
+    await page.locator('#theme-toggle').click();
+    await blocks.nth(1).locator('.nv-mermaid-svg svg').waitFor({ state: 'visible' });
+    app.assertClean();
+  });
 });

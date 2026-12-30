@@ -1,5 +1,6 @@
 import { createPortal } from 'react-dom';
 import type { AssetItem, BreadcrumbItem, PageDiscussionItem } from '@web/api/schemas.ts';
+import { MermaidDiagramWidget } from './MermaidDiagram.tsx';
 import { BlockCommentsWidget } from './PageComments.tsx';
 import {
   AssetControlsWidget,
@@ -15,6 +16,7 @@ export type { WidgetSlot };
 
 const pushSimpleSlots = (root: Element, slots: WidgetSlot[]): void => {
   for (const el of root.querySelectorAll('.nv-slot-code-actions')) slots.push({ kind: 'code', el });
+  for (const el of root.querySelectorAll('.nv-slot-mermaid-diagram')) slots.push({ kind: 'mermaid', el });
   for (const el of root.querySelectorAll('.nv-slot-secret-actions')) slots.push({ kind: 'secret-block', el });
   for (const el of root.querySelectorAll('.nv-slot-secret-inline')) slots.push({ kind: 'secret-inline', el });
   for (const el of root.querySelectorAll('.nv-slot-task-checkbox[data-checked]')) {
@@ -114,6 +116,9 @@ export function PageContentWidgets({
     <>
       {slots.map((slot, idx) => {
         if (slot.kind === 'code') return createPortal(<CodeActionsWidget key={`c-${idx}`} host={slot.el} />, slot.el);
+        if (slot.kind === 'mermaid') {
+          return createPortal(<MermaidDiagramWidget key={`m-${idx}`} host={slot.el} />, slot.el);
+        }
         if (slot.kind === 'secret-block') {
           return createPortal(<SecretBlockActionsWidget key={`sb-${idx}`} host={slot.el} />, slot.el);
         }
