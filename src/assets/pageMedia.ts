@@ -91,8 +91,9 @@ export interface DownloadPageMediaInput {
   cacheKey: string;
   maxBytes: number;
   timeoutMs: number;
+  applyTimeout?: boolean;
   signal?: AbortSignal;
-  fetchImpl?: typeof fetch;
+  fetchImpl: typeof fetch;
 }
 
 const validateMediaResponse = async (
@@ -129,12 +130,16 @@ const sniffMediaMime = async (bytes: Buffer): Promise<string | null> => {
 export const downloadAndCachePageMedia = async (
   input: DownloadPageMediaInput,
 ): Promise<{ path?: string; status: number; message?: string }> => {
-  const fetchImpl = input.fetchImpl ?? fetch;
-  const timeout = AbortSignal.timeout(input.timeoutMs);
-  const response = await fetchImpl(input.url, {
+  const signal =
+    input.applyTimeout === false
+      ? input.signal
+      : input.signal
+        ? AbortSignal.any([input.signal, AbortSignal.timeout(input.timeoutMs)])
+        : AbortSignal.timeout(input.timeoutMs);
+  const response = await input.fetchImpl(input.url, {
     headers: { 'User-Agent': BROWSER_USER_AGENT, ...input.headers },
     redirect: 'follow',
-    signal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout,
+    signal,
   });
   const checked = await validateMediaResponse(response, input.maxBytes);
   if (!checked.ok) return { status: checked.status, message: checked.message };

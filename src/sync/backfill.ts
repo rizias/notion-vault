@@ -144,10 +144,10 @@ const findPagesWithDiscussions = async (
   candidates: readonly { id: string; isDatabaseRow: boolean }[],
   signal?: AbortSignal,
 ): Promise<Set<string>> => {
-  if (!driver.scanBlocksForDiscussions) return new Set();
+  const pagesHit = new Set(candidates.filter((p) => vault.hasIncompleteCommentSync(p.id)).map((p) => p.id));
+  if (!driver.scanBlocksForDiscussions) return pagesHit;
   const { blockToPage, rootBlocks, childPageIds } = buildPageBlockIndex(vault, candidates);
   const visited = new Set<string>(rootBlocks);
-  const pagesHit = new Set<string>();
   let frontier = rootBlocks;
   for (let pass = 0; pass < 4 && frontier.length > 0 && !signal?.aborted; pass += 1) {
     const res = await driver.scanBlocksForDiscussions(frontier, signal);

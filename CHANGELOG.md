@@ -6,6 +6,14 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+### Fixed
+
+- Faster database card sync with batched loading, empty-card skipping, and HTTP 429 retries.
+- Unified page and database-card counts with clickable, paginated Sync Map diagnostics.
+- Reliable Back, Forward, and Alt+Arrow history across Library, Sync Map, Privacy, and pages.
+- Strict AI preview masking for public filenames, attachment downloads, and disabled editing.
+- Compact inline tables, clean adjacent bold text, and Web UI update notifications.
+
 ## [0.1.0] — 2026-12-30
 
 ### Added

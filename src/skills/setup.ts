@@ -1,22 +1,16 @@
-import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { z } from 'zod';
 import { stateDir } from '../config/paths.js';
+import { packageMeta, updateService } from '../config/updateNotifier.js';
 import { getMessages, parseLanguage } from '../i18n/index.js';
 import { spawnChildSync } from '../proc/nodeSpawn.js';
 import { installSkills, maybeRefreshSkills } from './updater.js';
 import { type AgentKind, type Ask, type ChosenTarget, type InstallReport, note } from './updaterState.js';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const PackageMetaSchema = z.object({ name: z.string(), version: z.string() });
 
-export { stateDir };
-
-export function packageMeta(): { name: string; version: string } {
-  return PackageMetaSchema.parse(JSON.parse(readFileSync(path.join(packageRoot, 'package.json'), 'utf8')));
-}
+export { packageMeta, stateDir };
 
 function templatesDir(): string {
   return path.join(packageRoot, 'skills');
@@ -138,14 +132,14 @@ export function runUpdate(): number {
   return result.status ?? 1;
 }
 
-export async function keepInstalledSkillsFresh(): Promise<void> {
+export async function keepInstalledSkillsFresh(options?: { checkUpdates?: boolean }): Promise<void> {
+  if (options?.checkUpdates !== false && process.stdout.isTTY) {
+    await updateService.start();
+    updateService.notifyCli(true);
+  }
   const messages = getMessages(parseLanguage(process.env.NOTION_VAULT_LANGUAGE));
   try {
     const meta = packageMeta();
-    if (process.stdout.isTTY) {
-      const { default: updateNotifier } = await import('update-notifier');
-      updateNotifier({ pkg: meta, updateCheckInterval: 1000 * 60 * 60 * 24 }).notify();
-    }
     maybeRefreshSkills({ pkgName: meta.name, version: meta.version, templates: templatesDir(), stateDir: stateDir() });
   } catch (error) {
     note(false, messages.skillRefreshError(error instanceof Error ? error.message : String(error)));

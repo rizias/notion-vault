@@ -184,8 +184,7 @@ export function createVersionBatchChecker(
     }
     const cached = cache.get(existing.id);
     if (!cached || !cached.alive || cached.version !== existing.remoteVersion) return false;
-    if (cached.hasDiscussions && !vault.hasSyncedComments(existing.id)) return false;
-    return true;
+    return cached.hasDiscussions ? vault.hasSyncedComments(existing.id) : !vault.hasIncompleteCommentSync(existing.id);
   };
 
   return { primeQueue, isUnchanged };

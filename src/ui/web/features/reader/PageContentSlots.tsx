@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { apiAction, getActiveApiProfile } from '@web/api/client.ts';
+import type { AssetItem } from '@web/api/schemas.ts';
 import { Badge } from '@web/components/ui/badge.tsx';
 import { Button } from '@web/components/ui/button.tsx';
 import { Checkbox } from '@web/components/ui/checkbox.tsx';
@@ -142,17 +143,53 @@ export function TaskCheckboxWidget({ checked }: { checked: boolean }) {
   return <Checkbox checked={checked} disabled className="pointer-events-none disabled:opacity-100" />;
 }
 
+export function AssetStatusChip({ asset, aiView }: { asset: AssetItem; aiView?: boolean }) {
+  const { t } = useTranslation();
+  if (aiView && asset.isSecret) return <Badge variant="secret">{t('assetRedacted')}</Badge>;
+  if (asset.status === 'saved') return null;
+  const failed = asset.status === 'error';
+  const error = asset.lastError === 'Sync failed' ? t('syncFailed') : asset.lastError;
+  return (
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-1.5 text-xs" role="status">
+      <Badge
+        size="sm"
+        variant={failed ? 'destructive' : 'warning'}
+        data-asset-status={asset.status}
+        data-asset-error-badge={failed ? asset.id : undefined}
+      >
+        {t(failed ? 'assetStatusError' : 'assetStatusPending')}
+      </Badge>
+      <span className="min-w-0 text-[var(--fg-muted)] [overflow-wrap:anywhere]">
+        {failed ? error : t('assetPendingHint')}
+      </span>
+    </span>
+  );
+}
+
+export function assetUrl(id: string, profile?: string | null, aiView?: boolean, thumb = false): string {
+  const params = new URLSearchParams();
+  if (thumb) params.set('thumb', '1');
+  if (profile) params.set('profile', profile);
+  if (aiView) params.set('view', 'ai');
+  return `/api/assets/${encodeURIComponent(id)}${params.size ? '?' + params.toString() : ''}`;
+}
+
 export function AssetControlsWidget({
   slot,
+  asset,
+  aiView,
   onRefreshPage,
 }: {
   slot: Extract<WidgetSlot, { kind: 'asset' }>;
+  asset?: AssetItem;
+  aiView?: boolean;
   onRefreshPage: () => Promise<void>;
 }) {
   const { t } = useTranslation();
-  const profile = getActiveApiProfile();
-  const profileQuery = profile ? `?profile=${encodeURIComponent(profile)}` : '';
-  const href = `/api/assets/${encodeURIComponent(slot.assetId)}${profileQuery}`;
+  if (aiView && (slot.isSecret || asset?.isSecret !== false)) {
+    return <Badge variant="secret">{t('assetRedacted')}</Badge>;
+  }
+  const href = assetUrl(slot.assetId, getActiveApiProfile(), aiView);
   const lockLabel = slot.isSecret ? t('showToAgent') : t('hideFromAgent');
   const title = slot.isSecret && slot.reason ? `${lockLabel} (${localizeAssetReason(slot.reason, t)})` : lockLabel;
 
@@ -167,20 +204,23 @@ export function AssetControlsWidget({
   };
 
   return (
-    <span className="inline-flex items-center gap-1">
-      <Button variant="default" size="xs" asChild>
-        {slot.mode === 'image' ? (
-          <a href={href} target="_blank" rel="noopener noreferrer" className="no-underline">
-            <ExternalLink />
-            {t('openFile')}
-          </a>
-        ) : (
-          <a href={href} download className="no-underline">
-            <Download />
-            {t('download')}
-          </a>
-        )}
-      </Button>
+    <span className="inline-flex max-w-full flex-wrap items-center gap-2">
+      {asset && <AssetStatusChip asset={asset} aiView={aiView} />}
+      {(!asset || asset.status === 'saved') && (
+        <Button variant="default" size="xs" asChild>
+          {slot.mode === 'image' ? (
+            <a href={href} target="_blank" rel="noopener noreferrer" className="no-underline">
+              <ExternalLink />
+              {t('openFile')}
+            </a>
+          ) : (
+            <a href={href} download className="no-underline">
+              <Download />
+              {t('download')}
+            </a>
+          )}
+        </Button>
+      )}
       <Button
         variant={slot.isSecret ? 'destructive' : 'default'}
         size="xs"

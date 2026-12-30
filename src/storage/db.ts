@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { ensurePrivateDir, ensurePrivateFileMode } from '../config/lock.js';
 import {
   COMMENTS_TABLES_DDL,
+  DATABASE_ROW_FLAGS_DDL,
   PERFORMANCE_INDEXES_DDL,
   PRIVACY_TABLES_DDL,
   USERS_TABLE_DDL,
@@ -16,6 +17,13 @@ export { VAULT_SCHEMA, VAULT_SCHEMA_VERSION };
 
 const txDepth = new WeakMap<DatabaseSync, number>();
 const readTxDepth = new WeakMap<DatabaseSync, number>();
+const unicodeLowerReady = new WeakSet<DatabaseSync>();
+
+export function ensureUnicodeLower(db: DatabaseSync): void {
+  if (unicodeLowerReady.has(db)) return;
+  db.function('nv_lower', { deterministic: true }, (value) => (typeof value === 'string' ? value.toLowerCase() : ''));
+  unicodeLowerReady.add(db);
+}
 
 const rollbackQuietly = (db: DatabaseSync, savepoint?: string): void => {
   try {
@@ -175,6 +183,7 @@ export function openVaultWritable(filePath: string): DatabaseSync {
       db.exec(PRIVACY_TABLES_DDL);
       db.exec(VIEWS_AND_LAYOUT_DDL);
       db.exec(COMMENTS_TABLES_DDL);
+      db.exec(DATABASE_ROW_FLAGS_DDL);
       db.exec(PERFORMANCE_INDEXES_DDL);
     }
     tightenSqliteFilePermissions(filePath);

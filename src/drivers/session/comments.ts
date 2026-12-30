@@ -1,7 +1,7 @@
 import { normalizeNotionId } from '../../storage/links.js';
 import type { RemoteCommentRecord, RemoteDiscussionRecord, RemoteUserRecord } from '../types.js';
 import type { SessionClient } from './client.js';
-import { mergeRecordMap, toIsoTime } from './records.js';
+import { absorbDeniedTableIds, collectOwnedBlocks, mergeRecordMap, toIsoTime } from './records.js';
 import {
   extractPlainTextWithUsers,
   type NotionBlockRecord,
@@ -20,6 +20,7 @@ const fetchRecordsInBatches = async (
   ctx: {
     map: NotionRecordMap;
     userCache: Map<string, RemoteUserRecord>;
+    deniedIds?: Set<string>;
     workspaceId?: string;
     signal?: AbortSignal;
   },
@@ -34,6 +35,10 @@ const fetchRecordsInBatches = async (
         { workspaceId: ctx.workspaceId, signal: ctx.signal },
       );
       mergeRecordMap(ctx.map, data.recordMap);
+      if (ctx.deniedIds) {
+        const rawTable = table === 'discussion' ? data.recordMap?.discussion : data.recordMap?.comment;
+        absorbDeniedTableIds(rawTable, ctx.deniedIds);
+      }
       absorbRecordMapUsers(data.recordMap, ctx.userCache);
     } catch {
       return false;
@@ -42,23 +47,40 @@ const fetchRecordsInBatches = async (
   return !ctx.signal?.aborted;
 };
 
-const collectRelevantDiscussionIds = (reachable: readonly NotionBlockRecord[], map: NotionRecordMap): string[] => {
-  const blockIds = new Set(reachable.map((b) => normalizeNotionId(b.id) ?? b.id));
+const isOwnedBlock = (block: NotionBlockRecord, rootKey: string): boolean => {
+  const id = normalizeNotionId(block.id) ?? block.id;
+  return id === rootKey || (block.type !== 'page' && block.type !== 'collection_view_page');
+};
+
+const normId = (raw: string): string => normalizeNotionId(raw) ?? raw;
+
+const addParentMatchedDiscussions = (map: NotionRecordMap, blockIds: ReadonlySet<string>, out: Set<string>): void => {
+  for (const [rawId, disc] of Object.entries(map.discussion ?? {})) {
+    const parentId = disc.parent_id ? normId(disc.parent_id) : '';
+    if (parentId && blockIds.has(parentId)) out.add(normId(rawId));
+  }
+};
+
+export const collectRelevantDiscussionIds = (
+  reachable: readonly NotionBlockRecord[],
+  map: NotionRecordMap,
+  rootId?: string,
+): string[] => {
+  const rootKey = rootId ? normId(rootId) : '';
+  const owned = rootKey ? reachable.filter((b) => isOwnedBlock(b, rootKey)) : reachable;
+  const blockIds = new Set(owned.map((b) => normId(b.id)));
   const out = new Set<string>();
-  for (const block of reachable) {
+  for (const block of owned) {
     for (const rawId of block.discussions ?? []) {
-      const id = normalizeNotionId(rawId) ?? rawId;
+      const id = normId(rawId);
       if (id) out.add(id);
     }
   }
-  for (const [rawId, disc] of Object.entries(map.discussion ?? {})) {
-    const parentId = disc.parent_id ? (normalizeNotionId(disc.parent_id) ?? disc.parent_id) : '';
-    if (parentId && blockIds.has(parentId)) out.add(normalizeNotionId(rawId) ?? rawId);
-  }
+  addParentMatchedDiscussions(map, blockIds, out);
   return [...out];
 };
 
-const collectCommentUserIds = (discIds: readonly string[], map: NotionRecordMap): string[] => {
+export const collectCommentUserIds = (discIds: readonly string[], map: NotionRecordMap): string[] => {
   const out = new Set<string>();
   for (const discId of discIds) {
     const disc = map.discussion?.[discId];
@@ -75,7 +97,7 @@ const collectCommentUserIds = (discIds: readonly string[], map: NotionRecordMap)
   return [...out];
 };
 
-const collectMissingCommentIds = (discIds: readonly string[], map: NotionRecordMap): string[] => {
+export const collectMissingCommentIds = (discIds: readonly string[], map: NotionRecordMap): string[] => {
   const discussions: Record<string, NotionDiscussionRecord> = map.discussion ?? {};
   const comments: Record<string, NotionCommentRecord> = map.comment ?? {};
   const missing = new Set<string>();
@@ -90,25 +112,66 @@ const collectMissingCommentIds = (discIds: readonly string[], map: NotionRecordM
   return [...missing];
 };
 
+export const areDiscussionsComplete = (
+  discIds: readonly string[],
+  map: NotionRecordMap,
+  deniedDiscIds: ReadonlySet<string>,
+  deniedCommIds: ReadonlySet<string>,
+): boolean => {
+  const discussions = map.discussion ?? {};
+  const comments = map.comment ?? {};
+  for (const discId of discIds) {
+    if (deniedDiscIds.has(discId)) return false;
+    const disc = discussions[discId];
+    if (!disc) return false;
+    if (disc.alive === false) continue;
+    for (const rawCommId of disc.comments ?? []) {
+      const commId = normalizeNotionId(rawCommId) ?? rawCommId;
+      if (!commId) continue;
+      if (deniedCommIds.has(commId) || !comments[commId]) return false;
+    }
+  }
+  return true;
+};
+
 export async function hydratePageDiscussionsAndComments(
   reachable: readonly NotionBlockRecord[],
   map: NotionRecordMap,
   client: SessionClient,
   userCache: Map<string, RemoteUserRecord>,
-  opts: { workspaceId?: string; signal?: AbortSignal },
+  opts: { workspaceId?: string; signal?: AbortSignal; rootId?: string },
 ): Promise<{ userIds: string[]; ok: boolean }> {
   const discMap: Record<string, NotionDiscussionRecord> = map.discussion ?? {};
   const commMap: Record<string, NotionCommentRecord> = map.comment ?? {};
   map.discussion = discMap;
   map.comment = commMap;
-  const discIds = collectRelevantDiscussionIds(reachable, map);
+  const ownershipBlocks = opts.rootId ? collectOwnedBlocks(opts.rootId, map) : reachable;
+  const discIds = collectRelevantDiscussionIds(ownershipBlocks, map, opts.rootId);
   if (discIds.length === 0) return { userIds: [], ok: true };
-  const ctx = { map, userCache, workspaceId: opts.workspaceId, signal: opts.signal };
+  const deniedDiscIds = new Set<string>();
+  const deniedCommIds = new Set<string>();
   const missingDiscs = discIds.filter((id) => !discMap[id]);
   let ok = true;
-  if (missingDiscs.length > 0) ok = await fetchRecordsInBatches(client, 'discussion', missingDiscs, ctx);
+  if (missingDiscs.length > 0) {
+    ok = await fetchRecordsInBatches(client, 'discussion', missingDiscs, {
+      map,
+      userCache,
+      deniedIds: deniedDiscIds,
+      workspaceId: opts.workspaceId,
+      signal: opts.signal,
+    });
+  }
   const missingComments = ok ? collectMissingCommentIds(discIds, map) : [];
-  if (ok && missingComments.length > 0) ok = await fetchRecordsInBatches(client, 'comment', missingComments, ctx);
+  if (ok && missingComments.length > 0) {
+    ok = await fetchRecordsInBatches(client, 'comment', missingComments, {
+      map,
+      userCache,
+      deniedIds: deniedCommIds,
+      workspaceId: opts.workspaceId,
+      signal: opts.signal,
+    });
+  }
+  if (ok) ok = areDiscussionsComplete(discIds, map, deniedDiscIds, deniedCommIds);
   return { userIds: collectCommentUserIds(discIds, map), ok };
 }
 
@@ -158,7 +221,7 @@ export function extractPageDiscussions(
   map: NotionRecordMap,
   origin: string,
 ): RemoteDiscussionRecord[] {
-  const discIds = collectRelevantDiscussionIds(reachable, map);
+  const discIds = collectRelevantDiscussionIds(reachable, map, rootId);
   if (discIds.length === 0) return [];
   const blockOrder = new Map<string, number>();
   reachable.forEach((b, idx) => blockOrder.set(normalizeNotionId(b.id) ?? b.id, idx));

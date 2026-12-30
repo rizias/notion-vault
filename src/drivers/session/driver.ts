@@ -16,10 +16,11 @@ import type {
 import { resolveSessionAssetDownloads } from './assetUrls.js';
 import type { NotionBlockRecord, NotionRecordMap } from './blocks.js';
 import { SessionApiError, SessionClient, type SessionClientOptions } from './client.js';
-import { extractPageDiscussions, hydratePageDiscussionsAndComments } from './comments.js';
+import { hydratePageDiscussionsAndComments } from './comments.js';
 import { fetchSessionDatabase, fetchSessionDatabaseViewsOnly } from './database.js';
 import { fetchSessionDatabaseViewsBatch, scanSessionBlocksForDiscussions } from './databaseViewsBatch.js';
 import { fetchSessionPageHistory } from './history.js';
+import { assembleSessionPageSnapshot, fetchSessionPagesBatch } from './pageBatch.js';
 import { resolveEnclosingPageId } from './parentChain.js';
 import {
   absorbDeniedBlockIds,
@@ -29,16 +30,9 @@ import {
   toIsoTime,
   unwrapRecord,
 } from './records.js';
-import { buildPageSnapshot, collectRootsFromUserContent, type SessionRecordMapPayload } from './rootDiscovery.js';
+import { collectRootsFromUserContent, type SessionRecordMapPayload } from './rootDiscovery.js';
 import { NotionUserSchema, PageChunkResponseSchema, RecordMapResponseSchema } from './schemas.js';
-import {
-  absorbRecordMapUsers,
-  collectUserIdsFromBlocks,
-  collectUsersSubset,
-  lookupCachedUserName,
-  mergeUserIntoCache,
-  resolveNotionUsers,
-} from './users.js';
+import { absorbRecordMapUsers, collectUserIdsFromBlocks, mergeUserIntoCache, resolveNotionUsers } from './users.js';
 import { ensureAllCollectionsLoaded, fetchSessionWorkspaceNav } from './workspaceNav.js';
 
 const toPageVersionInfo = (id: string, block: NotionBlockRecord): PageVersionInfo => ({
@@ -201,25 +195,29 @@ export class SessionDriver implements NotionDriver {
     const reachable = collectReachableBlocks(id, map);
     const commentHydration = await hydratePageDiscussionsAndComments(reachable, map, this.client, this.userCache, {
       ...lookupOpts,
+      rootId: id,
     });
     const userIds = [...new Set([...collectUserIdsFromBlocks(reachable), ...commentHydration.userIds])];
     await resolveNotionUsers(userIds, this.userCache, { client: this.client, ...lookupOpts });
-    const discussions = commentHydration.ok ? extractPageDiscussions(id, reachable, map, this.origin) : undefined;
-    const createdBy = lookupCachedUserName(root.created_by_id, this.userCache);
-    const lastEditedBy = lookupCachedUserName(root.last_edited_by_id, this.userCache);
-    const createdById = root.created_by_id ? (normalizeNotionId(root.created_by_id) ?? root.created_by_id) : null;
-    const lastEditedById = root.last_edited_by_id
-      ? (normalizeNotionId(root.last_edited_by_id) ?? root.last_edited_by_id)
-      : null;
-    const snap = buildPageSnapshot(root, map, this.origin, { id, parentId, createdBy, lastEditedBy });
-    return {
-      ...snap,
-      discussions,
-      createdById,
-      lastEditedById,
-      users: collectUsersSubset(userIds, this.userCache),
-    };
+    return assembleSessionPageSnapshot({
+      id,
+      root,
+      map,
+      origin: this.origin,
+      parentId,
+      reachable,
+      userCache: this.userCache,
+      userIds,
+      commentsOk: commentHydration.ok,
+    });
   }
+
+  fetchPages = (pageIds: readonly string[], signal?: AbortSignal) =>
+    fetchSessionPagesBatch(this.client, this.origin, pageIds, {
+      workspaceId: this.workspaceId,
+      userCache: this.userCache,
+      signal,
+    });
 
   fetchDatabase = (ref: RemoteDatabaseRef, options: FetchDatabaseOptions): Promise<RemoteDatabaseSnapshot> =>
     fetchSessionDatabase(this.client, this.workspaceId, ref, options, this.userCache);

@@ -3,12 +3,19 @@ import { toast } from 'sonner';
 import { apiJson, getActiveApiProfile } from '@web/api/client.ts';
 import { SyncStatusPayloadSchema } from '@web/api/endpointSchemas.ts';
 import {
+  type AppStatePayload,
+  AppStatePayloadSchema,
   type BackgroundSyncItem,
   type PageDetailPayload,
   PageDetailPayloadSchema,
   type SyncProgress,
 } from '@web/api/schemas.ts';
-import { type LiveTreeGateState, progressFingerprint, shouldRefreshLiveTree } from './syncRefreshGate.ts';
+import {
+  LIVE_TREE_REFRESH_MS,
+  type LiveTreeGateState,
+  progressFingerprint,
+  shouldRefreshLiveTree,
+} from './syncRefreshGate.ts';
 
 const shouldRefreshActivePage = (ctx: {
   startPageId: string | null;
@@ -44,6 +51,8 @@ export interface SyncPollingOptions {
   navGenRef: React.MutableRefObject<number>;
   profileGenRef: React.MutableRefObject<number>;
   lastSeenFinishedRef: React.MutableRefObject<string>;
+  setAppState: (next: AppStatePayload) => void;
+  stateSeqRef: React.MutableRefObject<number>;
   setProgress: (next: SyncProgress) => void;
   setBackgroundSyncs: (next: BackgroundSyncItem[]) => void;
   setSyncTick: React.Dispatch<React.SetStateAction<number>>;
@@ -96,10 +105,28 @@ const maybeRefreshLiveTree = async (
   }
   const now = Date.now();
   const isVisible = document.visibilityState === 'visible';
-  if (!shouldRefreshLiveTree(progress, gateRef.current, now, isVisible)) return;
+  const refreshTree = shouldRefreshLiveTree(progress, gateRef.current, now, isVisible);
+  const refreshCards =
+    progress.phase === 'db_rows' &&
+    progress.running &&
+    isVisible &&
+    progressFingerprint(progress) !== gateRef.current.lastKey &&
+    now - gateRef.current.lastRefreshAt >= LIVE_TREE_REFRESH_MS;
+  if (!refreshTree && !refreshCards) return;
   gateRef.current = { lastKey: progressFingerprint(progress), lastRefreshAt: now, profileGen: startProfileGen };
   opts.setSyncTick((n) => n + 1);
-  await opts.loadStateAndTree();
+  if (refreshTree) {
+    await opts.loadStateAndTree();
+    return;
+  }
+  const seq = opts.stateSeqRef.current;
+  const state = await apiJson(opts.aiViewRef.current ? '/api/state?view=ai' : '/api/state', AppStatePayloadSchema);
+  if (
+    opts.profileGenRef.current === startProfileGen &&
+    opts.stateSeqRef.current === seq &&
+    state.profile === getActiveApiProfile()
+  )
+    opts.setAppState(state);
 };
 
 const runPollCycle = async (
@@ -115,7 +142,8 @@ const runPollCycle = async (
     startAiView: opts.aiViewRef.current,
   };
   try {
-    const status = await apiJson('/api/sync/status?lite=1', SyncStatusPayloadSchema);
+    const suffix = snap.startAiView ? '&view=ai' : '';
+    const status = await apiJson('/api/sync/status?lite=1' + suffix, SyncStatusPayloadSchema);
     if (isDisposed() || opts.profileGenRef.current !== snap.startProfileGen) return true;
     opts.setProgress(status.progress);
     opts.setBackgroundSyncs(status.backgroundSyncs ?? []);

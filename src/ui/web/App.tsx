@@ -1,5 +1,5 @@
 import { Loader2 } from 'lucide-react';
-import { useCallback, useState } from 'react';
+import { Activity, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDefaultLayout } from 'react-resizable-panels';
 import { ErrorBoundary } from '@web/components/ErrorBoundary.tsx';
@@ -16,15 +16,16 @@ import { PrivacyView, type PrivacyViewState } from './features/privacy/PrivacyVi
 import { PageReader } from './features/reader/PageReader.tsx';
 import { SettingsDialog } from './features/settings/SettingsDialog.tsx';
 import { Sidebar } from './features/sidebar/Sidebar.tsx';
-import { loadSavedPrivacyTab, savePrivacyTab } from './features/state/uiPersistence.ts';
+import { writeNavigationState } from './features/state/appRoute.ts';
+import { loadPrivacyState, savePrivacyState } from './features/state/uiPersistence.ts';
 import { useVaultApp } from './features/state/useVaultApp.ts';
 import { Topbar } from './features/topbar/Topbar.tsx';
 import { EmptyStateView } from './features/views/EmptyStateView.tsx';
 import { LibraryView } from './features/views/LibraryView.tsx';
 import { SyncMapView } from './features/views/SyncMapView.tsx';
 
-const createInitialPrivacyState = (): PrivacyViewState => ({
-  tab: loadSavedPrivacyTab(),
+const createInitialPrivacyState = (tab: PrivacyViewState['tab'] = 'findings'): PrivacyViewState => ({
+  tab,
   findings: { q: '', type: 'all', status: 'pending', groupDuplicates: true, page: 1, pageSize: 25 },
   people: { q: '', filter: 'all', page: 1, pageSize: 25 },
 });
@@ -49,7 +50,7 @@ function ActivePageWorkspace(props: {
 }) {
   const detail = props.app.activeDetail;
   if (!detail) return null;
-  if (props.app.editing) {
+  if (props.app.editing && !detail.aiView && !props.aiView) {
     const editorKey = `${detail.page.id}:${props.mergeDraft !== null ? 'merge' : 'edit'}`;
     return (
       <PageEditor
@@ -75,15 +76,18 @@ function ActivePageWorkspace(props: {
     );
   }
   return (
-    <PageReader
-      detail={detail}
-      aiView={props.aiView}
-      hintForceOpen={props.hintForceOpen}
-      onHintOpenedConsumed={props.onHintConsumed}
-      onOpenPage={(id) => props.app.openPage(id, { aiView: props.aiView })}
-      onRefreshPage={(id) => props.app.openPage(id, { preserveHistory: true, aiView: props.aiView })}
-      onRefreshState={props.app.loadStateAndTree}
-    />
+    <Activity mode={props.app.pageLoading ? 'hidden' : 'visible'}>
+      <PageReader
+        key={detail.page.id}
+        detail={detail}
+        aiView={props.aiView}
+        hintForceOpen={props.hintForceOpen}
+        onHintOpenedConsumed={props.onHintConsumed}
+        onOpenPage={(id, hash) => props.app.openPage(id, { aiView: props.aiView, urlSuffix: hash })}
+        onRefreshPage={(id) => props.app.openPage(id, { preserveHistory: true, aiView: props.aiView })}
+        onRefreshState={props.app.loadStateAndTree}
+      />
+    </Activity>
   );
 }
 
@@ -220,24 +224,35 @@ function AppDialogs(props: {
   );
 }
 
+function usePrivacyState({ entry }: ReturnType<typeof useVaultApp>) {
+  const filters = useRef(new Map<string, PrivacyViewState>());
+  const key = `${entry?.profile}:${entry?.session}:${entry?.index}`;
+  const privacyState =
+    filters.current.get(key) ??
+    (entry?.route.kind === 'view' && entry.route.view === 'privacy' ? loadPrivacyState(key) : null) ??
+    createInitialPrivacyState(entry?.privacyTab);
+  const setPrivacyState = (next: PrivacyViewState) => {
+    if (entry?.route.kind !== 'view' || entry.route.view !== 'privacy') return;
+    filters.current.set(key, next);
+    savePrivacyState(key, next);
+    writeNavigationState({ ...entry, privacyTab: next.tab }, 'replace');
+  };
+  return { privacyState, setPrivacyState };
+}
+
 const useAppShellHandlers = (app: ReturnType<typeof useVaultApp>) => {
   const [hintForceOpen, setHintForceOpen] = useState(false);
   const [exportHtmlOpen, setExportHtmlOpen] = useState(false);
   const [mergeDraft, setMergeDraft] = useState<MergeDraftState>(null);
-  const [privacyState, setPrivacyStateRaw] = useState<PrivacyViewState>(createInitialPrivacyState);
-  const setPrivacyState = (next: PrivacyViewState) => {
-    savePrivacyTab(next.tab);
-    setPrivacyStateRaw(next);
-  };
-  const [cameFromPrivacy, setCameFromPrivacy] = useState(false);
-  const [aiView, setAiView] = useState(false);
-  app.aiViewRef.current = aiView;
+  const { privacyState, setPrivacyState } = usePrivacyState(app);
+  const { aiView, entry, openPage } = app;
   const activePage = app.activeDetail?.page ?? null;
-  const openPlainPage = useCallback((id: string) => void app.openPage(id), [app.openPage]);
-  const openPrivacyHub = () => {
-    setCameFromPrivacy(false);
-    app.openPrivacy();
-  };
+  const openPlainPage = useCallback((id: string) => void openPage(id, { aiView }), [openPage, aiView]);
+  useEffect(() => {
+    setHintForceOpen(false);
+    setExportHtmlOpen(false);
+    setMergeDraft(null);
+  }, [entry?.session, entry?.index, aiView]);
   return {
     hintForceOpen,
     setHintForceOpen,
@@ -247,31 +262,26 @@ const useAppShellHandlers = (app: ReturnType<typeof useVaultApp>) => {
     setMergeDraft,
     privacyState,
     setPrivacyState,
-    cameFromPrivacy,
-    setCameFromPrivacy,
+    cameFromPrivacy: Boolean(entry?.cameFromPrivacy),
     aiView,
     activePage,
     openPlainPage,
-    openPrivacyHub,
-    openPageFromPrivacy: (id: string) => {
-      setCameFromPrivacy(true);
-      void app.openPage(id, { preserveHistory: true, aiView });
-    },
+    openPrivacyHub: app.openPrivacy,
+    openPageFromPrivacy: (id: string) => void openPage(id, { cameFromPrivacy: true, aiView }),
     toggleAiView: () => {
-      const next = !aiView;
-      setAiView(next);
-      if (activePage) void app.openPage(activePage.id, { preserveHistory: true, aiView: next });
+      if (activePage) void openPage(activePage.id, { preserveHistory: true, aiView: !aiView });
     },
     onProfileSwitched: () => {
       setMergeDraft(null);
       return app.resetAfterProfileSwitch();
     },
     onResolveInEditor: (draft: string, revisionStamp?: string, profile?: string) => {
-      if (!activePage) return;
+      if (!activePage || aiView) return;
       setMergeDraft({ pageId: activePage.id, text: draft, revisionStamp, profile });
       app.setEditing(true);
     },
     onOpenEdit: () => {
+      if (aiView) return;
       setMergeDraft(null);
       app.setEditing(true);
     },
@@ -287,31 +297,24 @@ function AppSidebarPane({
 }) {
   return (
     <Sidebar
+      updateStatus={app.updateStatus}
       appState={app.appState}
       pages={app.pages}
       workspaceNav={app.workspaceNav}
       view={app.view}
+      routeEntry={app.entry}
       activePageId={s.activePage?.id ?? null}
       filter={app.filter}
       dark={app.dark}
       progress={app.progress}
       backgroundSyncs={app.backgroundSyncs}
       onFilterChange={app.setFilter}
-      onOpenLibrary={() => {
-        s.setCameFromPrivacy(false);
-        app.openLibrary();
-      }}
-      onOpenSyncMap={() => {
-        s.setCameFromPrivacy(false);
-        app.openSyncMap();
-      }}
+      onOpenLibrary={app.openLibrary}
+      onOpenSyncMap={app.openSyncMap}
       onOpenPrivacy={s.openPrivacyHub}
       onOpenSearch={() => app.setSearchOpen(true)}
       onOpenSettings={() => app.setSettingsOpen(true)}
-      onOpenPage={(id) => {
-        s.setCameFromPrivacy(false);
-        void app.openPage(id, { aiView: s.aiView });
-      }}
+      onOpenPage={s.openPlainPage}
       onToggleLanguage={app.toggleLanguage}
       onToggleTheme={app.toggleTheme}
       onSyncAll={() => app.startAsyncSync(false)}
@@ -363,18 +366,17 @@ export function App() {
           <ResizablePanel id="main" minSize="360px">
             <main className="flex h-full min-w-0 flex-col overflow-hidden bg-[var(--bg)]">
               <Topbar
-                page={isPage ? s.activePage : null}
+                page={isPage && !app.pageLoading ? s.activePage : null}
                 breadcrumbs={isPage ? (app.activeDetail?.breadcrumbs ?? []) : []}
-                canGoBack={app.canGoBack || showBackToPrivacy}
+                canGoBack={app.canGoBack}
                 canGoForward={app.canGoForward}
                 aiView={s.aiView}
                 cameFromPrivacy={showBackToPrivacy}
                 onToggleAiView={s.toggleAiView}
-                onReturnToPrivacy={s.openPrivacyHub}
-                onNavigateHistory={(delta) =>
-                  delta === -1 && showBackToPrivacy ? s.openPrivacyHub() : app.navigateHistory(delta)
-                }
+                onReturnToPrivacy={() => (app.canGoBack ? app.navigateHistory(-1) : app.openPrivacy())}
+                onNavigateHistory={app.navigateHistory}
                 onOpenPage={(id) => app.openPage(id, { aiView: s.aiView })}
+                capturePageAction={app.capturePageAction}
                 onResetFilter={() => app.setFilter('all')}
                 onRefreshState={app.loadStateAndTree}
                 onOpenEdit={s.onOpenEdit}

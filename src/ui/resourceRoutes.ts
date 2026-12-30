@@ -1,8 +1,9 @@
+import { safeSyncError } from './syncOverview.js';
 import fs from 'node:fs';
 import type http from 'node:http';
 import { pipeline } from 'node:stream/promises';
-import { resolveHumanAssetPath, resolveThumbPath } from '../assets/paths.js';
-import { generateLazyThumbnail } from '../assets/store.js';
+import { resolveHumanAssetPath, resolvePublicAssetPath, resolveThumbPath } from '../assets/paths.js';
+import { generateLazyThumbnail, renderThumbnail } from '../assets/store.js';
 import { z } from 'zod';
 import { computeNamesakeNameSet } from '../secrets/personRedaction.js';
 import {
@@ -330,33 +331,35 @@ export async function handleDatabaseRoute(ctx: RouteContext, route: RouteRequest
   return true;
 }
 
-const sendPlain404 = (res: http.ServerResponse, message: string): void => {
-  res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+const sendAssetError = (res: http.ServerResponse, message: string, status = 404): null => {
+  res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(message);
+  return null;
 };
 
 const resolveAssetFile = async (
   ctx: RouteContext,
   assetId: string,
   res: http.ServerResponse,
+  aiView = false,
 ): Promise<{ asset: NonNullable<ReturnType<RouteContext['vault']['getAsset']>>; filePath: string } | null> => {
   const initial = ctx.vault.getAsset(assetId);
-  if (!initial) {
-    sendPlain404(res, formatApiError(ctx.getLanguage(), 'not_found'));
-    return null;
-  }
-  const existingPath = resolveHumanAssetPath(initial, ctx.config.paths);
+  if (!initial) return sendAssetError(res, formatApiError(ctx.getLanguage(), 'not_found'));
+  if (aiView && isAssetEffectivelySecretDb(ctx.vault.db, initial)) return sendAssetError(res, 'Forbidden', 403);
+  const resolvePath = aiView ? resolvePublicAssetPath : resolveHumanAssetPath;
+  const existingPath = resolvePath(initial, ctx.config.paths);
   if (existingPath) return { asset: initial, filePath: existingPath };
-  const downloaded = await ensureAssetDownloaded(ctx.vault, ctx.config, assetId, ctx.driverOverride);
-  if (!downloaded) {
-    sendPlain404(res, formatApiError(ctx.getLanguage(), 'not_found'));
-    return null;
-  }
-  const fetchedPath = resolveHumanAssetPath(downloaded, ctx.config.paths);
-  if (fetchedPath) return { asset: downloaded, filePath: fetchedPath };
   const base = formatApiError(ctx.getLanguage(), 'asset_not_found');
-  sendPlain404(res, downloaded.lastError ? `${base}: ${downloaded.lastError}` : base);
-  return null;
+  if (aiView && initial.storageZone === 'private') return sendAssetError(res, base);
+  const downloaded = await ensureAssetDownloaded(ctx.vault, ctx.config, assetId, ctx.driverOverride, aiView);
+  if (!downloaded) return sendAssetError(res, formatApiError(ctx.getLanguage(), 'not_found'));
+  if (aiView && isAssetEffectivelySecretDb(ctx.vault.db, downloaded)) {
+    return sendAssetError(res, 'Forbidden', 403);
+  }
+  const fetchedPath = resolvePath(downloaded, ctx.config.paths);
+  if (fetchedPath) return { asset: downloaded, filePath: fetchedPath };
+  const reason = aiView ? null : safeSyncError(downloaded.lastError);
+  return sendAssetError(res, reason ? `${base}: ${reason}` : base);
 };
 
 const resolveThumbIfRequested = async (
@@ -364,9 +367,14 @@ const resolveThumbIfRequested = async (
   asset: NonNullable<ReturnType<RouteContext['vault']['getAsset']>>,
   originalPath: string,
   wantThumb: boolean,
-): Promise<{ target: string; contentType: string }> => {
+  aiView: boolean,
+): Promise<{ target: string | Buffer; contentType: string }> => {
   const fallback = { target: originalPath, contentType: asset.mime ?? 'application/octet-stream' };
   if (!wantThumb) return fallback;
+  if (aiView) {
+    const preview = await renderThumbnail(originalPath);
+    return preview ? { target: preview, contentType: 'image/webp' } : fallback;
+  }
   let thumbPath = resolveThumbPath(asset, ctx.config.paths);
   if (!thumbPath && asset.sha256) {
     const generated = await generateLazyThumbnail(originalPath, ctx.config.paths, asset.sha256);
@@ -378,10 +386,29 @@ const resolveThumbIfRequested = async (
   return thumbPath && fs.existsSync(thumbPath) ? { target: thumbPath, contentType: 'image/webp' } : fallback;
 };
 
-const serveAsset = async (ctx: RouteContext, assetId: string, wantThumb: boolean, res: http.ServerResponse) => {
-  const resolved = await resolveAssetFile(ctx, assetId, res);
+const serveAsset = async (
+  ctx: RouteContext,
+  assetId: string,
+  wantThumb: boolean,
+  res: http.ServerResponse,
+  aiView = false,
+) => {
+  const resolved = await resolveAssetFile(ctx, assetId, res, aiView);
   if (!resolved) return;
-  const { target, contentType } = await resolveThumbIfRequested(ctx, resolved.asset, resolved.filePath, wantThumb);
+  const { target, contentType } = await resolveThumbIfRequested(
+    ctx,
+    resolved.asset,
+    resolved.filePath,
+    wantThumb,
+    aiView,
+  );
+  if (aiView) {
+    const latest = ctx.vault.getAsset(assetId);
+    if (!latest || isAssetEffectivelySecretDb(ctx.vault.db, latest) || latest.revision !== resolved.asset.revision) {
+      sendAssetError(res, 'Forbidden', 403);
+      return;
+    }
+  }
   res.writeHead(200, {
     'Content-Type': contentType,
     'Cache-Control': 'private, no-store',
@@ -389,11 +416,12 @@ const serveAsset = async (ctx: RouteContext, assetId: string, wantThumb: boolean
     'Content-Security-Policy': "default-src 'none'; sandbox",
   });
   try {
-    await pipeline(fs.createReadStream(target), res);
+    if (Buffer.isBuffer(target)) res.end(target);
+    else await pipeline(fs.createReadStream(target), res);
   } catch (error) {
     const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
     if (res.destroyed || code === 'ERR_STREAM_PREMATURE_CLOSE') return;
-    if (!res.headersSent) sendPlain404(res, formatApiError(ctx.getLanguage(), 'not_found'));
+    if (!res.headersSent) sendAssetError(res, formatApiError(ctx.getLanguage(), 'not_found'));
     else res.destroy();
   }
 };
@@ -452,7 +480,8 @@ const toggleAssetSecret = async (ctx: RouteContext, assetId: string, route: Rout
 export async function handleAssetRoute(ctx: RouteContext, route: RouteRequest): Promise<boolean> {
   const assetId = route.id ?? '';
   if (route.method === 'GET') {
-    await serveAsset(ctx, assetId, route.url.searchParams.get('thumb') === '1', route.res);
+    const aiView = route.url.searchParams.get('view') === 'ai';
+    await serveAsset(ctx, assetId, route.url.searchParams.get('thumb') === '1', route.res, aiView);
     return true;
   }
   if (route.method === 'POST' && route.action === 'secret') {

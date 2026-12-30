@@ -69,10 +69,15 @@ const emitBlockNode = (markdown: string, node: Nodes, opaque: readonly SourceSpa
 };
 
 export const projectVisibleMarkdown = (markdown: string): VisibleProjection => {
+  const out: EmitOut = { chars: [], offsets: [], ends: [], pairs: [] };
+  if (/^[\p{L}\p{N} .,-]+$/u.test(markdown)) {
+    emitRawRange(markdown, 0, markdown.length, out);
+    out.offsets.push(markdown.length);
+    return { text: markdown, offsets: out.offsets, ends: out.ends, pairs: out.pairs };
+  }
   const opaque = [...collectSecretBlockRanges(markdown), ...collectMathBlockRanges(markdown)].sort(
     (a, b) => a.start - b.start,
   );
-  const out: EmitOut = { chars: [], offsets: [], ends: [], pairs: [] };
   const range = { start: 0, end: markdown.length };
   const target = { emit: (c: Nodes, o: EmitOut) => emitBlockNode(markdown, c, opaque, o), out };
   emitBlockChildren(markdown, parseMdast(markdown).children, range, target);

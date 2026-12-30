@@ -15,6 +15,7 @@ export const navRu = {
   navErrors: 'Ошибки',
   navLibrary: 'Библиотека',
   navSyncMap: 'Карта синхронизации',
+  treeFilterAll: 'Все',
   sidebarFavorites: 'Избранное',
   sidebarShared: 'Общие',
   sidebarPrivate: 'Личные',
@@ -85,8 +86,8 @@ export const navRu = {
   stopServer: 'Остановить фоновый сервер',
   serverOffline: 'Нет связи с сервером Notion Vault. Запустите Notion Vault через ярлык на рабочем столе.',
   serverStopped: 'Сервер остановлен. Запустите Notion Vault через ярлык на рабочем столе.',
-  updateAvailableBanner:
-    'Доступна новая версия сервера — закройте окно и запустите ярлык Notion Vault на рабочем столе.',
+  npmReleaseBanner: 'Доступно обновление. v{{currentVersion}} -> v{{latestVersion}}. Выполните {{updateCommand}}.',
+  localBuildNewerBanner: 'Файлы сервера изменились. Перезапустите Notion Vault.',
   openUrlFailed: 'Не удалось открыть ссылку',
   networkError: 'Ошибка сети',
   uiCrashTitle: 'Не удалось отобразить страницу',

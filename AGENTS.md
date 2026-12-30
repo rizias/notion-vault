@@ -59,14 +59,20 @@ remove its directory under `openspec/changes/` in the same commit.
 | No untyped `JSON.parse()` binding (must be `unknown` + Zod)               | `local/no-unsafe-json-parse` in `.oxlintrc.json` (zero overrides in `src/`)                              |
 | No hand-rolled pills/chips outside `<Badge>`                              | `local/no-handrolled-badge` (`scripts/lint-rules/uiQualityRules.mjs`, names `badge.tsx`)                 |
 | Every `<Table>` wrapped in `<TableFrame>`                                 | `local/require-table-frame` (`scripts/lint-rules/uiQualityRules.mjs`, names `table.tsx`)                 |
-| No silent `.slice(0, N).map()` truncation in UI features                  | `local/no-silent-ui-slice` (`scripts/lint-rules/uiQualityRules.mjs`, requires paging/toggle)             |
+| No silent `.slice(0, N).map()` truncation in UI features & route handlers | `local/no-silent-ui-slice` (`src/ui/web/features/**` + `src/ui/*Routes.ts`, requires paging/toggle)      |
 | No unbounded `SELECT ... FROM pages` in `src/ui/` routes                  | `local/no-unbounded-pages-scan` (`scripts/lint-rules/uiQualityRules.mjs`, names `listExistingPageIds`)   |
+| No bare `fetch()` or `?? fetch` in asset/media download modules           | `local/no-raw-asset-fetch` + required `fetchImpl` on `downloadAndStageAsset`/`downloadAndCachePageMedia` |
+| Persisted DB row content/discussion flags & lossless shared-scope queues  | `database_row_flags` (`dbSchema.ts`) + `tests/unit/smart-db-sync.test.ts` + `sync-engine.test.ts`        |
+| Batched DB card hydration with safe comments & phase-accurate ETA         | `SessionDriver.fetchPages` (`pageBatch.ts`) + `tests/integration/drivers.test.ts`                        |
+| Unified page/DB-card counts, clickable KPIs & top-view history parity     | `src/ui/syncOverview.ts` + `appRoute.ts` + `sync-overview.test.ts` + `app-route.test.ts` + E2E           |
 | Uniform button heights, prose styles, and Diff/History flows              | 3 thin headless Chromium E2E files (`tests/e2e/*.e2e.test.ts`) + batched `tests/unit/lint-rules.test.ts` |
 | End-to-end UI geometry, 5,000-page scale, sync, boards, and privacy       | `npm run verify:all` (`verify-harness.mjs run-all`, 9 isolated scenarios, automated in CI `verify` job)  |
 | Exact Notion DB views & unsupported view guard (zero fake 4-tab fallback) | `DatabaseEmbed.tsx` + `isSupportedDbViewType` + `tests/e2e/workspace-and-profiles.e2e.test.ts`           |
 | Block-anchored comments inside `[data-block-id]` via `PageContentWidgets` | `commentAnchoring.ts` + `PageContentWidgets.tsx` + `tests/e2e/reader-and-secrets.e2e.test.ts`            |
 | DB row/card comment badges with AI redaction & stretchable table controls | `RowCommentBadge.tsx` + `DatabaseTable.tsx` + `tests/e2e/workspace-and-profiles.e2e.test.ts`             |
 | Live real-vault + live Notion API/Web read-only parity audit              | `npm run audit:live` (`scripts/audit-live-notion.mjs`, reports & screenshots strictly in `os.tmpdir()`)  |
+| Unified non-TTY npm & local-build update status (24h, CI-safe)            | `src/config/updateNotifier.ts` + `tests/unit/update-notifier-service.test.ts` + `http-api.test.ts`       |
+| Localized EN/RU update banners, idle polling & offline-safe E2E           | `useUpdateStatus.ts` + `Sidebar.tsx` + `tests/e2e/editor-diff-and-offline.e2e.test.ts`                   |
 
 ## Working Rules
 

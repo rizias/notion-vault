@@ -248,3 +248,13 @@ matching rather than matching unrelated words far apart on the same page. `GET /
   `"?auth_token=" + token + "&lang=ru"`, `?auth_token=TOKEN&lang=ru`, and `this.password = password;`
 - THEN `redactPageDiscussionsForAgentDb`, `AgentReadView`, and `GET /api/pages/:id?view=ai` redact `s3cr3tpass` and
   `S3cr3tOAuthVal99` while leaving the code concatenation, short URL placeholder, and variable assignment unredacted
+
+### Requirement: Public-only AI attachment responses
+
+AI file and thumbnail requests SHALL reject effectively secret attachments before download and after classification
+with a generic HTTP 403, and SHALL serve only public sources.
+
+#### Scenario: A download becomes secret
+
+- WHEN a newly downloaded file is classified as secret
+- THEN neither the bytes nor a thumbnail are returned to the AI request

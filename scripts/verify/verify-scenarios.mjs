@@ -121,13 +121,20 @@ const scenarioMultiScopeLargeDbSync = async (page, state) => {
   const latestRun = await waitForSyncComplete(state.uiUrl, beforeStatus.recentRuns.length);
   assert(latestRun.errorCount === 0, `Expected 0 sync errors, got ${latestRun.errorCount}`);
   const trace = await (await fetch(`${state.mockUrl}/__mock/trace`)).json();
-  const betaIdx = trace.pageChunkOrder.indexOf(VERIFY_IDS.scopeBeta);
-  const largeRowFetches = trace.pageChunkOrder.filter((id) => id.startsWith('00000000-0000-4000-8000-00000001'));
-  const firstLargeRowIdx = largeRowFetches.length > 0 ? trace.pageChunkOrder.indexOf(largeRowFetches[0]) : -1;
+  const fetchOrder = Array.isArray(trace.fetchOrder) ? trace.fetchOrder : trace.pageChunkOrder;
+  const betaIdx = fetchOrder.indexOf(VERIFY_IDS.scopeBeta);
+  const largeRowRe = /^00000000-0000-4000-8000-00000001[0-7]/;
+  const allLargeRowFetches = fetchOrder.filter((id) => largeRowRe.test(id));
+  const largeRowIds = [...new Set(allLargeRowFetches)];
+  const firstLargeRowIdx = largeRowIds.length > 0 ? fetchOrder.indexOf(largeRowIds[0]) : -1;
   assert(betaIdx >= 0, 'Expected Scope Beta to be fetched during multi-scope sync');
   assert(
-    largeRowFetches.length > 0 && largeRowFetches.length <= 50,
-    `Expected smart huge-DB fresh card cap (1..50), got ${largeRowFetches.length}`,
+    largeRowIds.length > 0 && largeRowIds.length <= 50,
+    `Expected smart huge-DB fresh card cap (1..50), got ${largeRowIds.length}`,
+  );
+  assert(
+    allLargeRowFetches.length <= largeRowIds.length * 4,
+    `Unexpected repeated large-row fetches: total=${allLargeRowFetches.length}, unique=${largeRowIds.length}`,
   );
   assert(
     betaIdx < firstLargeRowIdx,

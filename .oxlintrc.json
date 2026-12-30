@@ -28,6 +28,7 @@
     "local/no-unsafe-json-parse": "error",
     "local/no-handrolled-badge": "error",
     "local/require-table-frame": "error",
+    "local/no-raw-asset-fetch": "error",
     "local/no-silent-ui-slice": "error",
     "local/no-unbounded-pages-scan": "error",
     "complexity": ["error", 15],

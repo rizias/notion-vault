@@ -231,7 +231,7 @@ const handleSpecialOfficial = (
     const dbId = normalizeNotionId(block.id) ?? block.id;
     target.databases.push({
       id: dbId,
-      title: stringifyField(payload.title) || dbId,
+      title: stringifyField(payload.title),
       schema: {},
       viewIds: [],
       blockId: dbId,

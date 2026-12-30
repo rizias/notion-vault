@@ -56,7 +56,7 @@ const printDbShow = (view: AgentReadView, args: ParsedArgs, asJson: boolean): nu
   }
   if (asJson) writeJson({ database: found.database, rows });
   else {
-    writeOut(`${found.database.title} (${rows.length} rows)`);
+    writeOut(`${found.database.title || found.database.id} (${rows.length} rows)`);
     for (const row of rows) {
       const preview = Object.entries(row.properties)
         .map(([k, v]) => `${found.database.schema[k]?.name ?? k}=${v}`)

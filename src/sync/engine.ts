@@ -10,7 +10,13 @@ import { normalizeNotionId } from '../storage/links.js';
 import type { VaultStore } from '../storage/vaultStore.js';
 import { backfillMissingDatabaseViews } from './backfill.js';
 import { createDriverForServer } from './driverFactory.js';
-import { processQueueItem, type SyncOptions, type SyncRunContext, type SyncSummary } from './engineItems.js';
+import {
+  processQueueItem,
+  processRowBatch,
+  type SyncOptions,
+  type SyncRunContext,
+  type SyncSummary,
+} from './engineItems.js';
 import { buildSyncJobs, refreshWorkspaceNav, type SyncJob } from './jobs.js';
 import { createVersionBatchChecker, isAbortError, type QueueEntry } from './versionCheck.js';
 
@@ -18,6 +24,62 @@ export { createDriverForServer };
 export type { SyncOptions, SyncSummary };
 
 const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+const ROW_BATCH_LIMIT = 100;
+
+const takeContiguousRowBatch = (
+  ctx: SyncRunContext,
+  startHead: number,
+  primeCursor: number,
+): { items: QueueEntry[]; nextHead: number } => {
+  const items: QueueEntry[] = [];
+  let cursor = startHead;
+  const limit = Math.min(ctx.queue.length, primeCursor, startHead + ROW_BATCH_LIMIT);
+  while (cursor < limit) {
+    const next = ctx.queue[cursor];
+    if (!next) {
+      cursor += 1;
+      continue;
+    }
+    if (ctx.visited.has(next.id)) {
+      cursor += 1;
+      continue;
+    }
+    if (!next.isRow) break;
+    ctx.visited.add(next.id);
+    items.push(next);
+    cursor += 1;
+    if (items.length >= ROW_BATCH_LIMIT) break;
+  }
+  return { items, nextHead: cursor };
+};
+
+const compactQueueHead = (
+  queue: QueueEntry[],
+  head: number,
+  primeCursor: number,
+): { head: number; primeCursor: number } => {
+  if (head >= 512 && head * 2 >= queue.length) {
+    queue.splice(0, head);
+    return { head: 0, primeCursor: Math.max(0, primeCursor - head) };
+  }
+  return { head, primeCursor };
+};
+
+const drainNextStep = async (ctx: SyncRunContext, head: number, primeCursor: number): Promise<number> => {
+  const peek = ctx.queue[head];
+  if (ctx.driver.fetchPages && peek?.isRow && !ctx.visited.has(peek.id)) {
+    const taken = takeContiguousRowBatch(ctx, head, primeCursor);
+    if (taken.items.length > 0) await processRowBatch(ctx, taken.items);
+    return taken.nextHead;
+  }
+  const item = ctx.queue[head];
+  if (item && !ctx.visited.has(item.id)) {
+    ctx.visited.add(item.id);
+    await processQueueItem(ctx, item);
+  }
+  return head + 1;
+};
 
 const drainSyncQueue = async (ctx: SyncRunContext): Promise<void> => {
   let head = 0;
@@ -28,15 +90,10 @@ const drainSyncQueue = async (ctx: SyncRunContext): Promise<void> => {
       primeCursor = await ctx.checker.primeQueue(ctx.queue, head, ctx.job.rootId);
       if (ctx.options.signal?.aborted) break;
     }
-    const item = ctx.queue[head++];
-    if (head >= 512 && head * 2 >= ctx.queue.length) {
-      ctx.queue.splice(0, head);
-      primeCursor = Math.max(0, primeCursor - head);
-      head = 0;
-    }
-    if (!item || ctx.visited.has(item.id)) continue;
-    ctx.visited.add(item.id);
-    await processQueueItem(ctx, item);
+    head = await drainNextStep(ctx, head, primeCursor);
+    const next = compactQueueHead(ctx.queue, head, primeCursor);
+    head = next.head;
+    primeCursor = next.primeCursor;
     if (Date.now() - lastYieldMs >= 10) {
       await yieldToEventLoop();
       lastYieldMs = Date.now();

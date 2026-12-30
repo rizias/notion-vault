@@ -1,10 +1,14 @@
+import os from 'node:os';
+import path from 'node:path';
 import type { Browser } from 'playwright-core';
-import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { createUpdateService } from '../../src/config/updateNotifier.js';
 import { createE2eApp, launchTestBrowser } from '../helpers/browserHarness.js';
 import { makeSeedPage } from '../helpers/seedFixtures.js';
 
 const P1 = '00000000-0000-4000-8000-000000000401';
 const P2 = '00000000-0000-4000-8000-000000000402';
+const evidence = path.join(os.tmpdir(), 'nvault-update-notifier-evidence');
 
 let browser: Browser;
 
@@ -14,6 +18,84 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await browser.close();
+});
+
+describe('e2e: update notifications', () => {
+  it.each([
+    { language: 'en', message: 'Update available. v0.1.0 -> v0.2.0. Run nvault update.' },
+    { language: 'ru', message: 'Доступно обновление. v0.1.0 -> v0.2.0. Выполните nvault update.' },
+  ] satisfies { language: 'en' | 'ru'; message: string }[])(
+    'shows an npm release in $language',
+    async ({ language, message }) => {
+      const pkg = { name: '@example/vault', version: '0.1.0' };
+      const updates = createUpdateService({
+        env: {},
+        argv: [],
+        isCi: false,
+        packageMeta: () => pkg,
+        now: () => 0,
+        createNotifier: () => ({
+          update: { name: pkg.name, current: pkg.version, latest: '0.2.0', type: 'minor' },
+          check: () => undefined,
+          notify: () => undefined,
+        }),
+      });
+      const app = await createE2eApp(browser, {
+        language,
+        authenticated: true,
+        updates,
+        isBuildNewer: () => false,
+        seed: ({ vault }) => vault.upsertPage(makeSeedPage({ id: P1, title: 'Project notes' })),
+      });
+      onTestFinished(() => app.close());
+      await app.page.clock.install();
+      await app.page.goto(app.server.url);
+      const banner = app.page.locator('#sidebar-update-banner');
+      await banner.waitFor({ state: 'visible' });
+      expect(await banner.textContent()).toBe(message);
+      const toast = app.page.locator('[data-sonner-toast][data-mounted="true"]', { hasText: message });
+      await toast.waitFor({ state: 'visible' });
+      expect(await toast.count()).toBe(1);
+      await app.page.screenshot({ path: path.join(evidence, `banner-${language}.png`), animations: 'disabled' });
+      await app.page.clock.fastForward(10_000);
+      await toast.waitFor({ state: 'detached' });
+      const poll = app.page.waitForResponse('**/api/state?updates=1');
+      await app.page.clock.fastForward(50_000);
+      expect((await poll).status()).toBe(200);
+      expect(await banner.textContent()).toBe(message);
+      await app.page.locator('#lang-toggle').click();
+      await banner.filter({ hasNotText: message }).waitFor({ state: 'visible' });
+      expect(await app.page.locator('[data-sonner-toast]').count()).toBe(0);
+      app.assertClean();
+    },
+  );
+
+  it('advises relaunching after local changes and clears both notices on return to none', async () => {
+    const isBuildNewer = vi.fn<() => boolean>(() => true);
+    const app = await createE2eApp(browser, {
+      language: 'en',
+      authenticated: true,
+      isBuildNewer,
+      seed: ({ vault }) => vault.upsertPage(makeSeedPage({ id: P1, title: 'Project notes' })),
+    });
+    onTestFinished(() => app.close());
+    await app.page.goto(app.server.url);
+    const message = 'Server files changed. Relaunch Notion Vault.';
+    const banner = app.page.locator('#sidebar-update-banner');
+    await banner.waitFor({ state: 'visible' });
+    expect(await banner.textContent()).toBe(message);
+    const toast = app.page.locator('[data-sonner-toast][data-mounted="true"]', { hasText: message });
+    await toast.waitFor({ state: 'visible' });
+    await app.page.screenshot({ path: path.join(evidence, 'banner-local-en.png'), animations: 'disabled' });
+    isBuildNewer.mockReturnValue(false);
+    const poll = app.page.waitForResponse('**/api/state?updates=1');
+    await app.page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+    expect((await poll).status()).toBe(200);
+    await banner.waitFor({ state: 'detached' });
+    await toast.waitFor({ state: 'detached' });
+    expect(await banner.count()).toBe(0);
+    app.assertClean();
+  });
 });
 
 describe('e2e: editor, 3-way diff merge, and offline media fallback', () => {

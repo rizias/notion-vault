@@ -151,6 +151,13 @@ const resolveSliceTarget = (expr, scope) => {
   return null;
 };
 
+const isUiRouteTs = (filename) => /\/src\/ui\/(?:[^/]+Routes|routes)\.ts$/.test(`/${normPath(filename)}`);
+
+const isAssetFetchFile = (filename) => {
+  const f = `/${normPath(filename)}`;
+  return /\/src\/assets\/.*\.ts$/.test(f) || /\/src\/sync\/(?:asset|pageMedia)[^/]*\.ts$/.test(f);
+};
+
 export const noSilentUiSlice = {
   meta: {
     type: 'problem',
@@ -160,13 +167,47 @@ export const noSilentUiSlice = {
     },
   },
   create(context) {
-    if (!isWebFeatureTsx(context.filename ?? '')) return {};
+    const filename = context.filename ?? '';
+    if (!isWebFeatureTsx(filename) && !isUiRouteTs(filename)) return {};
     return {
       CallExpression(node) {
         const callee = node.callee;
         if (callee?.type !== 'MemberExpression' || callee.property?.name !== 'map') return;
         const target = resolveSliceTarget(callee.object, getScopeSafe(context, node));
         if (target) context.report({ node: target, messageId: 'silentSlice' });
+      },
+    };
+  },
+};
+
+const isBareFetchRef = (node) => {
+  if (!node) return false;
+  if (node.type === 'Identifier' && node.name === 'fetch') return true;
+  if (node.type !== 'MemberExpression') return false;
+  const objName = node.object?.type === 'Identifier' ? node.object.name : '';
+  const propName = node.property?.type === 'Identifier' ? node.property.name : '';
+  return propName === 'fetch' && (objName === 'globalThis' || objName === 'window');
+};
+
+export const noRawAssetFetch = {
+  meta: {
+    type: 'problem',
+    messages: {
+      rawFetch:
+        'do not call or fall back to bare fetch() in asset/media sync modules; ' +
+        'require fetchImpl from createControlledFetch() in src/sync/download.ts',
+    },
+  },
+  create(context) {
+    if (!isAssetFetchFile(context.filename ?? '')) return {};
+    return {
+      CallExpression(node) {
+        if (isBareFetchRef(node.callee)) context.report({ node, messageId: 'rawFetch' });
+      },
+      LogicalExpression(node) {
+        if ((node.operator === '??' || node.operator === '||') && isBareFetchRef(node.right)) {
+          context.report({ node: node.right, messageId: 'rawFetch' });
+        }
       },
     };
   },

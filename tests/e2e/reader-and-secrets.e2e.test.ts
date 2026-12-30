@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vites
 import { AgentReadView } from '../../src/secrets/agentReadView.js';
 import { runSecretDetectionForPageDb, syncSearchIndexForPage } from '../../src/secrets/searchIndex.js';
 import type { VaultStore } from '../../src/storage/vaultStore.js';
+import { readNavigationEntry } from '../../src/ui/web/features/state/appRoute.ts';
 import { createE2eApp, launchTestBrowser } from '../helpers/browserHarness.js';
 import { makeSeedPage, seedAssetFixture } from '../helpers/seedFixtures.js';
 
@@ -411,6 +412,7 @@ describe('e2e: reader formatting, secret locking, and block hiding', () => {
     await app.page.locator('#open-privacy').click();
     await app.page.locator('#privacy-view').waitFor({ state: 'visible' });
     await app.page.getByRole('tab', { name: 'People' }).click();
+    await app.page.locator('#privacy-people-search').fill('Bob');
     await app.page.locator(`[data-person-row="${uidB}"]`).click();
     await app.page.locator('#privacy-person-detail').getByText('PERSON_01').waitFor({ state: 'visible' });
     await app.page.locator('#privacy-person-detail button').filter({ hasText: 'People Privacy' }).click();
@@ -429,9 +431,18 @@ describe('e2e: reader formatting, secret locking, and block hiding', () => {
       .locator('[data-page-user-override]')
       .filter({ hasText: 'Hide on this page' })
       .waitFor({ state: 'visible' });
+    const jump = readNavigationEntry(await app.page.evaluate((): unknown => window.history.state));
+    expect(jump).toMatchObject({ cameFromPrivacy: true, privacyTab: 'people', index: 2 });
     await app.page.locator('#return-to-privacy-btn').click();
     await app.page.locator('#privacy-people-tab').waitFor({ state: 'visible' });
     expect(await app.page.locator('#privacy-people-tab').isVisible()).toBe(true);
+    expect(new URL(app.page.url()).pathname).toBe('/privacy');
+    expect(await app.page.locator('#privacy-people-search').inputValue()).toBe('Bob');
+    await app.page.goForward();
+    await app.page.locator('#return-to-privacy-btn').waitFor();
+    expect(await app.page.locator('#edit-btn').isDisabled()).toBe(true);
+    await app.page.locator('#nav-back-btn').click();
+    await app.page.locator('#privacy-people-tab').waitFor();
     app.assertClean();
   });
 
@@ -532,6 +543,179 @@ describe('e2e: anchored block comments', () => {
     await anchored.waitFor({ state: 'visible' });
     expect(await app.page.locator('#page-comments [data-discussion-id="d-blk2"]').count()).toBe(0);
     expect(await app.page.locator('#page-comments [data-discussion-id="d-orphan"]').count()).toBe(1);
+    app.assertClean();
+  });
+});
+
+const seedAttachmentStates = (vault: VaultStore) => {
+  const localMarkdown = [
+    '![Offline image](nvault-asset://image-error)',
+    '![Queued image](nvault-asset://image-pending)',
+    '[Offline file](nvault-asset://file-error)',
+    '[Queued file](nvault-asset://file-pending)',
+    '[private-inline.pdf](nvault-asset://asset-1)',
+  ].join('\n\n');
+  vault.upsertPage(makeSeedPage({ id: P1, title: 'Attachment states', localMarkdown }));
+  vault.upsertPage(makeSeedPage({ id: P2, title: 'Another page', localMarkdown: 'Body {{secret:private-value}}' }));
+  const common = {
+    pageId: P1,
+    sourceUrl: 'https://example.test/attachment',
+    mime: 'application/pdf',
+    ext: '.pdf',
+    sha256: null,
+    isSecret: false,
+    sizeBytes: null,
+    updatedAt: '2026-12-26T00:00:00.000Z',
+  };
+  const image = { ...common, mime: 'image/png', ext: '.png' };
+  const error = 'HTTP 403 https://example.test/blocked?signature=never-display';
+  seedAssetFixture(vault, {
+    ...image,
+    id: 'image-error',
+    originalName: 'broken.png',
+    status: 'error',
+    lastError: error,
+  });
+  seedAssetFixture(vault, {
+    ...image,
+    id: 'image-pending',
+    originalName: 'later.png',
+    status: 'pending',
+    lastError: null,
+  });
+  seedAssetFixture(vault, {
+    ...common,
+    id: 'file-error',
+    originalName: 'broken.pdf',
+    status: 'error',
+    lastError: error,
+  });
+  seedAssetFixture(vault, {
+    ...common,
+    id: 'file-pending',
+    originalName: 'later.pdf',
+    status: 'pending',
+    lastError: null,
+  });
+  seedAssetFixture(vault, {
+    ...common,
+    id: 'orphan-error',
+    originalName: 'other.pdf',
+    status: 'error',
+    lastError: error,
+  });
+  seedAssetFixture(vault, {
+    ...common,
+    id: 'orphan-pending',
+    originalName: 'other2.pdf',
+    status: 'pending',
+    lastError: null,
+  });
+  const hidden = { ...common, isSecret: true, autoSecretReason: 'secret_filename', sizeBytes: 98765 };
+  seedAssetFixture(vault, {
+    ...hidden,
+    id: 'asset-1',
+    originalName: 'private-inline.pdf',
+    status: 'error',
+    lastError: 'HTTP 401',
+  });
+  seedAssetFixture(vault, {
+    ...hidden,
+    id: 'asset-2',
+    originalName: 'private-orphan.pdf',
+    status: 'error',
+    lastError: 'HTTP 401',
+  });
+  seedAssetFixture(vault, {
+    ...hidden,
+    id: 'asset-3',
+    originalName: 'private-saved.pdf',
+    status: 'saved',
+    lastError: null,
+  });
+};
+
+describe('reader attachment status and AI preview', () => {
+  it('shows safe inline and orphan errors and pending states without issuing broken downloads', async () => {
+    const app = await createE2eApp(browser, { authenticated: true, seed: ({ vault }) => seedAttachmentStates(vault) });
+    onTestFinished(() => app.close());
+    const { page } = app;
+    const requests: string[] = [];
+    page.on('request', (req) => requests.push(req.url()));
+    await page.goto(app.server.url + '/page/' + P1);
+    const article = page.locator('article');
+    const check = async (card: string, label: string) => {
+      const row = article.locator(card);
+      await row.getByRole('status').getByText(label, { exact: true }).waitFor();
+      expect(await row.locator('a[href], img').count()).toBe(0);
+    };
+    await check('figure[data-asset-id="image-error"]', 'Error');
+    await check('figure[data-asset-id="image-pending"]', 'Pending');
+    await check('.nv-file-card[data-asset-id="file-error"]', 'Error');
+    await check('.nv-file-card[data-asset-id="file-pending"]', 'Pending');
+    await check('[data-asset-id="orphan-error"]', 'Error');
+    await check('[data-asset-id="orphan-pending"]', 'Pending');
+    expect(await article.getByText('HTTP 403', { exact: true }).count()).toBe(3);
+    expect(await article.innerHTML()).not.toContain('never-display');
+    expect(await article.innerText()).toContain('private-orphan.pdf');
+    expect(await article.locator('a[download]').count()).toBe(1);
+    expect(requests.filter((url) => url.includes('thumb=1'))).toEqual([]);
+    await page.locator('#ai-view-toggle').click();
+    await page.locator('#edit-btn:disabled').waitFor();
+    expect(new URL(page.url()).searchParams.get('view')).toBe('ai');
+    expect(await article.innerText()).toContain('[REDACTED:asset#asset-1]');
+    expect(await article.innerHTML()).not.toMatch(/private-(inline|orphan|saved)|HTTP 401|secret_filename|98765/);
+    expect(await article.locator('a[download]').count()).toBe(0);
+    expect(await article.getByText('HTTP 403', { exact: true }).count()).toBe(3);
+    expect(requests.filter((url) => url.includes('thumb=1'))).toEqual([]);
+    app.assertClean();
+  });
+
+  it('redacts a previous human Sync Map entry when returning from AI preview', async () => {
+    const app = await createE2eApp(browser, { authenticated: true, seed: ({ vault }) => seedAttachmentStates(vault) });
+    onTestFinished(() => app.close());
+    const { page } = app;
+    await page.goto(app.server.url + '/sync-map?tab=assets&other=value');
+    const map = page.locator('#sync-map-view');
+    await map.getByText('private-saved.pdf').waitFor();
+    await page.locator('#page-tree a', { hasText: 'Attachment states' }).click();
+    await page.locator('#ai-view-toggle').click();
+    await page.locator('#edit-btn:disabled').waitFor();
+    await page.goBack();
+    await map.locator('tbody').waitFor();
+    expect(await map.innerText()).not.toContain('private-saved.pdf');
+    expect(new URL(page.url()).searchParams.get('view')).toBe('ai');
+    expect(new URL(page.url()).searchParams.get('other')).toBe('value');
+    await map.getByRole('tab', { name: /Errors/ }).click();
+    expect(new URL(page.url()).searchParams.get('other')).toBe('value');
+    await page.goForward();
+    await page.locator('#edit-btn:disabled').waitFor();
+    app.assertClean();
+  });
+
+  it('keeps AI preview and its editing guard on reload, navigation, and history', async () => {
+    const app = await createE2eApp(browser, { authenticated: true, seed: ({ vault }) => seedAttachmentStates(vault) });
+    onTestFinished(() => app.close());
+    const { page } = app;
+    await page.goto(app.server.url + '/page/' + P1 + '?view=ai');
+    await page.locator('#edit-btn:disabled').waitFor();
+    await page.reload();
+    await page.locator('#edit-btn:disabled').waitFor();
+    await page.locator('#open-library').click();
+    await page.locator('#library-view a', { hasText: 'Another page' }).click();
+    await page.locator('#page-title', { hasText: 'Another page' }).waitFor();
+    expect(await page.locator('#page-content').innerText()).not.toContain('private-value');
+    expect(await page.locator('#edit-btn').isDisabled()).toBe(true);
+    await page.keyboard.press('Alt+ArrowLeft');
+    await page.locator('#library-view').waitFor();
+    await page.goBack();
+    await page.locator('#page-title', { hasText: 'Attachment states' }).waitFor();
+    expect(await page.locator('article').innerHTML()).not.toContain('private-orphan.pdf');
+    expect(await page.locator('#edit-btn').isDisabled()).toBe(true);
+    await page.locator('#ai-view-toggle').click();
+    await page.locator('#edit-btn:enabled').waitFor();
+    expect(new URL(page.url()).searchParams.has('view')).toBe(false);
+    expect(await page.locator('article').innerText()).toContain('private-orphan.pdf');
     app.assertClean();
   });
 });

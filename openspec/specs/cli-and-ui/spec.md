@@ -60,9 +60,10 @@ global/bulk/Undo (`sonner`) controls and a persistent decisions panel, lock cont
 manual single-page/branch refresh (`force: true` refreshes even excluded pages while automatic scope sync skips them),
 dual links, clickable GitHub repository attribution (`https://github.com/rizias/notion-vault` via `/api/open-external`
 with adjacent live `v<version>` badge in the sidebar footer, onboarding action bar, and Settings footer), uniform single-line scope rows with pre-sync
-`Hide from AI` support (`POST /api/pages/:id/secret-lock`), content-hashed backend build change detection
-(`updateAvailable`), thin cross-platform scrollbars, and EN/RU switching with server-injected
-`<html lang="${activeLang}" translate="no" class="notranslate">`,
+`Hide from AI` support (`POST /api/pages/:id/secret-lock`), unified update status reporting (`updateStatus`
+discriminated union: `none`, `npm-release` with `currentVersion`, `latestVersion`, and `updateCommand: "nvault update"`,
+or `local-build-newer`, with lightweight `GET /api/state?updates=1` polling for idle browser tabs), thin cross-platform
+scrollbars, and EN/RU switching with server-injected `<html lang="${activeLang}" translate="no" class="notranslate">`,
 `<meta name="google" content="notranslate">`, and hardened browser-app launch flags.
 
 #### Scenario: Live language switching
@@ -127,6 +128,13 @@ with adjacent live `v<version>` badge in the sidebar footer, onboarding action b
   breaks, to-do items render Radix `<Checkbox>` slots without raw `<input>` elements, numbered lists preserve sequential
   numbering, TOC extracts text from color/underline/math tokens, block-mode rendering deduplicates `# Title`, embedded
   databases are isolated with `.not-prose`, and adjacent controls align at 32px height
+
+#### Scenario: Web UI distinguishes npm release from newer local server build
+
+- WHEN `GET /api/state` or `GET /api/state?updates=1` returns `updateStatus` with `kind: "npm-release"`
+- THEN `#sidebar-update-banner` and a deduplicated toast display the exact `v<currentVersion> -> v<latestVersion>`
+  upgrade and `nvault update` in EN or RU; WHEN `kind: "local-build-newer"`, they advise relaunching Notion Vault;
+  WHEN `kind: "none"`, no banner is rendered and any prior update toast is dismissed
 
 ### Requirement: Graceful shutdown, service identity, and desktop launcher
 
@@ -193,7 +201,7 @@ snippets tagged `Java`. `PageTree` SHALL display only Notion sidebar groups (`Fa
 items, `Shared` ordered by `workspaceNav.sharedRootIds`, and `Private`), omitting childless `inaccessible` stubs from
 the default `all` view and showing a `LibraryView` (`Shared`) synced-root count hint. `LiveSyncBox` and `SyncMapView`
 SHALL display remaining items, `synced` vs `skipped`, throughput (`items/min`), ETA, phase (`pages` vs `db_rows`),
-`nextAutoSyncAt`, and `updateAvailable`. Browser storage and desktop launchers SHALL persist window placement, sidebar
+`nextAutoSyncAt`, and `updateStatus`. Browser storage and desktop launchers SHALL persist window placement, sidebar
 width, active view, last page/`?v=<viewId>` query, Privacy tab, and per-page scroll position.
 
 #### Scenario: Properties highlight fallback, Notion sidebar groups, and live sync telemetry
@@ -244,3 +252,85 @@ already-open page.
   profile, or an inactive company profile into `Ctrl+K` or opens `/?url=<encoded-url>`
 - THEN `/api/search` returns `matchedByUrl: true` with `profile`, `viewId`, and `blockId`, switches profiles if needed,
   selects `<viewId>`, and scrolls/flashes `<blockId>`
+
+### Requirement: Unified sync counters, paginated diagnostics, clickable KPIs, and reader asset errors
+
+`/api/state`, `/api/sync/status` (`?lite=1` remaining strictly in-memory `{ progress, backgroundSyncs }`), `/api/sync/map`,
+and the Sidebar SHALL share a single coherent read snapshot (`src/ui/syncOverview.ts` backed by `getPageStatusCounts`,
+`syncPageWindow`, `listAssetWindow`, and `getLastCompletedScopeRun`) where `synced`, `edited`, `diverged`,
+`inaccessible`, `error`, and `deleted` count both regular pages and database row cards, while keeping `updateStatus`,
+`GET /api/state?updates=1`, `GET /api/sync/assets`, `GET /api/sync/asset-errors`, `GET /api/sync/pages`, and
+`POST /api/assets/retry?async=1` intact. `SyncMapView` SHALL render one tab-scoped, filtered, searchable,
+server-paginated table (`All`, `Errors`, `Changed`, `Excluded`, `Files`) without a duplicate pinned diagnostics panel
+or silent 50-item truncation, deduplicating persisted page failures against structured `RunIssue` records (bounded at
+5,000 entries for the tracked run).
+
+All inventory KPI cards (`Pages`, `DB cards`, `Synced`, `Diverged`, `Inaccessible`, `Files saved`, `Files pending`,
+`File errors`) SHALL be clickable `<Button size="auto">` controls inside `<Card>` opening their matching filtered list,
+and `Skipped` SHALL report live progress during `scope`/`branch` sync or the latest completed `scope` run in SQLite
+when idle (jumping to and highlighting that run in collapsible `Recent runs`). The left sidebar top navigation SHALL
+render `Library`, `Sync Map`, `Edited / Diverged` (opening `/sync-map?tab=changed`), `Errors` (opening
+`/sync-map?tab=errors`), and `Privacy & AI` as mutually exclusive workspace items with at most one active item at a
+time (zero when viewing a page), while `All / Favorites / Recent` SHALL live inside the `PAGES` tree section as a
+local tree filter bar. Exclusion SHALL display independently
+from sync status, inherited `stillExcluded` outcomes SHALL be surfaced, `currentPageExists` SHALL prevent labeling
+existing DB cards as new, and `useSyncPolling` SHALL refresh both Sync Map and lightweight `/api/state` during
+`db_rows` without weakening `shouldRefreshLiveTree`. In Reader, inline image/file slots and orphan attachments SHALL
+display explicit `Error` (with sanitized `lastError`) or `Pending` status without auto-requesting thumbnails or
+rendering broken download links, `/api/assets/:id` SHALL return sanitized errors on failure, and `?view=ai` SHALL mask
+secret attachment metadata (`originalName`, `lastError`, `autoSecretReason`, `mime`, `sizeBytes`) and count/search
+only masked projections.
+
+#### Scenario: 51 file errors, pending files, and an inaccessible DB card are all discoverable in Sync Map and Reader
+
+- WHEN a vault contains 51+ failed assets, pending assets, an inaccessible database row card, a completed `scope` run
+  with `skipped > 0`, and 16 newer single-page runs
+- THEN `/api/state`, `/api/sync/status`, `/api/sync/map`, and Sidebar badges report matching counts including DB cards,
+  `skippedMetric` still reports the completed `scope` run, clicking each KPI opens its exact filtered paginated list
+  across pages 1 and 2, excluded items retain their sync status badge, `Retry` handles inherited `stillExcluded`, and
+  opening a page with `error`/`pending` attachments shows safe badges with zero thumbnail requests and AI-view masking
+
+### Requirement: Full-screen navigation history stack and browser history parity
+
+The web UI SHALL store Zod-validated typed `AppRoute` entries (`/library`, `/sync-map` with search, `/privacy`, and
+`/page/:id` with search and hash) in `history.state.nvault` (`src/ui/web/features/state/appRoute.ts`), unify
+`Alt+ArrowLeft`/`Alt+ArrowRight`, Topbar arrows, and browser Back/Forward through `history.go(delta)` with
+session-bounded `canGoBack`/`canGoForward`, invalidate stale page fetches on every route change, preserve `DatabaseEmbed`
+`?v=` state (including `?v=` removal), persist Privacy tab and sub-filters (`findings`, `people`) across reload,
+propagate `aiView` across navigation, keep AI masking active when `Back` returns to a pre-AI Sync Map entry, disable
+`Edit` and block `PageEditor` while viewing redacted AI preview, and preserve return-to-Privacy navigation. The HTTP
+server SHALL serve `index.html` strictly for `/`, `/library`, `/sync-map`, `/privacy`, and single non-empty encoded
+segment `/page/:id`, returning HTTP `404` for nested or malformed `/page/` paths.
+
+#### Scenario: Top-level screens participate in Back, Forward, Alt+ArrowLeft/Right, and direct reload
+
+- WHEN a user navigates `Page A -> Sync Map -> Page B -> Page A`, presses `Alt+ArrowLeft`, `Alt+ArrowRight`, or
+  browser Back/Forward, reloads `/sync-map`, `/library`, `/privacy` (with active filters), or toggles AI preview
+- THEN navigation visits the exact repeated stack positions, restores Sync Map query filters and Privacy filters on
+  reload, keeps AI masking active on `Back` to Sync Map, keeps `Edit` disabled during AI preview, returns HTTP `404`
+  on `/page/a/b`, and preserves return-to-Privacy navigation
+
+### Requirement: Safe and responsive Sync Map diagnostics
+
+AI search SHALL apply agent filename and title rules before matching, counting or returning results, without reading
+page bodies. Stored attachment errors SHALL count once even when the current run also reports them.
+
+#### Scenario: Search during retries
+
+- WHEN typing in Sync Map
+- THEN search waits about 150 ms after the last edit, Enter and clearing apply immediately and history restores the query
+
+#### Scenario: Public filename contains a hidden phrase
+
+- WHEN a public file containing a hidden phrase in its name fails to download
+- THEN the AI file list, map and reader mask the phrase, searching it finds no match and the failure counts once
+
+### Requirement: Preserve page actions across asynchronous navigation
+
+The reader SHALL keep a draft until page navigation succeeds and refresh only the originating navigation entry,
+profile, page and preview mode.
+
+#### Scenario: Failed or superseded navigation
+
+- WHEN a page fails to load or an earlier refresh completes after navigation
+- THEN the draft survives the failure and the late refresh cannot change the active page or preview

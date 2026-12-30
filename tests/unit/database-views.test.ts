@@ -10,6 +10,7 @@ import type { NotionDriver } from '../../src/drivers/types.js';
 import { VaultStore } from '../../src/storage/vaultStore.js';
 import { backfillMissingDatabaseViews } from '../../src/sync/backfill.js';
 import { AUTO_FULL_DB_CARD_LIMIT, selectAutoRowPageIds } from '../../src/sync/dbSync.js';
+import { isUntitledDatabaseTitle, resolveColumnWidth } from '../../src/ui/web/features/database/columnSizing.js';
 import {
   applyViewFilter,
   applyViewSorts,
@@ -41,6 +42,51 @@ const ROWS = [
   { id: 'r2', pageId: 'p2', hasPage: true, title: 'Beta', properties: { status: 'Active', score: '3', notes: 'yo' } },
   { id: 'r3', pageId: 'p3', hasPage: true, title: 'Gamma', properties: { status: 'Active', score: '20', notes: '' } },
 ];
+
+describe('inline database presentation', () => {
+  const notes = { key: 'notes', isTitle: false, wrap: true };
+  const title = { key: 'title', isTitle: true, wrap: true };
+  const row = { id: 'r', pageId: null, hasPage: false, title: 'Short', properties: { notes: '' } };
+
+  it('recognizes blank and legacy database titles without hiding actual names', () => {
+    const id = '00000000-0000-4000-8000-000000000abc';
+    expect(isUntitledDatabaseTitle('', id)).toBe(true);
+    expect(isUntitledDatabaseTitle('  \t', id)).toBe(true);
+    expect(isUntitledDatabaseTitle(id, id)).toBe(true);
+    expect(isUntitledDatabaseTitle(' 00000000000040008000000000000ABC ', ` ${id} `)).toBe(true);
+    expect(isUntitledDatabaseTitle('Payments', id)).toBe(false);
+    expect(isUntitledDatabaseTitle('00000000-0000-4000-8000-000000000def', id)).toBe(false);
+  });
+
+  it('preserves explicit widths within bounds and falls back for invalid values', () => {
+    const checkbox = { notes: { name: 'Paid', type: 'checkbox' } };
+    expect(resolveColumnWidth({ ...notes, width: 312.5 }, SCHEMA, ROWS)).toBe(312.5);
+    expect(resolveColumnWidth({ ...title, width: 5 }, SCHEMA, ROWS)).toBe(80);
+    expect(resolveColumnWidth({ ...notes, width: 81 }, checkbox, ROWS)).toBe(88);
+    expect(resolveColumnWidth({ ...notes, width: 1500 }, SCHEMA, ROWS)).toBe(1200);
+    expect(resolveColumnWidth({ ...notes, width: Infinity }, SCHEMA, ROWS)).toBe(104);
+    expect(resolveColumnWidth({ ...notes, width: 0 }, SCHEMA, ROWS)).toBe(104);
+  });
+
+  it('uses compact type bounds, header length and extra space for pills', () => {
+    expect(resolveColumnWidth(title, SCHEMA, ROWS)).toBe(130);
+    expect(resolveColumnWidth(notes, SCHEMA, [])).toBe(104);
+    expect(resolveColumnWidth({ ...notes, key: 'score' }, SCHEMA, ROWS)).toBe(84);
+    expect(resolveColumnWidth({ ...notes, key: 'status' }, SCHEMA, ROWS)).toBe(96);
+    expect(resolveColumnWidth({ ...notes, key: 'Long header' }, {}, [])).toBe(127);
+    const rows = [{ ...row, properties: { status: 'In progress' } }];
+    expect(resolveColumnWidth({ ...notes, key: 'status' }, SCHEMA, rows)).toBe(127);
+  });
+
+  it('measures only link labels and the longest line within the first 50 rows', () => {
+    const linked = { ...row, properties: { notes: 'short\n[Payment info](https://example.test/very/long/address)' } };
+    const wide = { ...row, title: 'x'.repeat(100), properties: { notes: 'y'.repeat(100) } };
+    const sample = Array.from({ length: 49 }, () => row);
+    expect(resolveColumnWidth(notes, SCHEMA, [...sample, linked, wide])).toBe(118);
+    expect(resolveColumnWidth(title, SCHEMA, [wide])).toBe(240);
+    expect(resolveColumnWidth(notes, SCHEMA, [wide])).toBe(220);
+  });
+});
 
 describe('database collection views and tree descendant helpers', () => {
   it('parses ordered Notion collection_view records with widths, wrapping, filters, sorts, and grouping', () => {
@@ -219,7 +265,11 @@ const STATUS_BOARD_FIXTURE = {
 
 const BACKFILL_QUERY_BODY = {
   result: { reducerResults: { collection_group_results: { blockIds: ['r1'], total: 1, hasMore: false } } },
-  recordMap: { block: { r1: { value: { id: 'r1', type: 'page', properties: { title: [['Card']] } } } } },
+  recordMap: {
+    block: {
+      r1: { value: { id: 'r1', type: 'page', version: 1, parent_id: 'col-1', properties: { title: [['Card']] } } },
+    },
+  },
 };
 
 const BACKFILL_SYNC_BODY = {

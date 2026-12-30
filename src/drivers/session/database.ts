@@ -130,6 +130,11 @@ const formatPropertyValue = (raw: unknown, type: string | undefined, map: Notion
 
 const RECORD_SYNC_BATCH_SIZE = 500;
 
+const isCompleteRowBlock = (block: NotionBlockRecord | undefined): block is NotionBlockRecord =>
+  block !== undefined &&
+  block.version !== undefined &&
+  (block.parent_id !== undefined || block.created_time !== undefined);
+
 const hydrateMissingRowBlocks = async (
   client: SessionClient,
   ids: readonly string[],
@@ -139,10 +144,13 @@ const hydrateMissingRowBlocks = async (
     workspaceId?: string;
     signal?: AbortSignal;
     deniedIds?: Set<string>;
+    requireComplete?: boolean;
     onProgress?: (detail: string) => void;
   },
 ): Promise<void> => {
-  const missing = ids.map((id) => normalizeNotionId(id) ?? id).filter((id) => !map.block[id]);
+  const missing = ids
+    .map((id) => normalizeNotionId(id) ?? id)
+    .filter((id) => !map.block[id] || (opts.requireComplete === true && !isCompleteRowBlock(map.block[id])));
   for (let start = 0; start < missing.length; start += RECORD_SYNC_BATCH_SIZE) {
     const batch = missing.slice(start, start + RECORD_SYNC_BATCH_SIZE);
     const { data } = await client.postSchema(
@@ -201,17 +209,30 @@ const hasSessionRowBodyContent = (block: NotionBlockRecord): boolean =>
   (Array.isArray(block.content) && block.content.length > 0) ||
   block.type === 'collection_view_page' ||
   Boolean(block.collection_id) ||
+  Boolean(block.format?.collection_pointer) ||
   (Array.isArray(block.view_ids) && block.view_ids.length > 0) ||
   hasCardImageMedia(block);
 
+const collectDiscussedRowIds = (map: NotionRecordMap): Set<string> => {
+  const out = new Set<string>();
+  for (const disc of Object.values(map.discussion ?? {})) {
+    if (disc.alive === false || !disc.parent_id) continue;
+    out.add(normalizeNotionId(disc.parent_id) ?? disc.parent_id);
+  }
+  return out;
+};
+
 const mapSessionRows = (ids: readonly string[], map: NotionRecordMap, ref: RemoteDatabaseRef): RemoteDatabaseRow[] => {
   const rows: RemoteDatabaseRow[] = [];
+  const discussedRowIds = collectDiscussedRowIds(map);
   for (const rawId of ids) {
     const rowId = normalizeNotionId(rawId) ?? rawId;
     const block = map.block[rowId];
     if (!block || block.alive === false) continue;
     const { properties, personIds } = readRowPropertiesAndPeople(block.properties, ref, map);
-    const hasDiscussions = Array.isArray(block.discussions) && block.discussions.length > 0;
+    const complete = isCompleteRowBlock(block);
+    const hasDiscussions =
+      (Array.isArray(block.discussions) && block.discussions.length > 0) || discussedRowIds.has(rowId);
     const hasBodyContent = hasSessionRowBodyContent(block);
     rows.push({
       id: rowId,
@@ -220,8 +241,7 @@ const mapSessionRows = (ids: readonly string[], map: NotionRecordMap, ref: Remot
       properties,
       ...(Object.keys(personIds).length > 0 ? { personIds } : {}),
       remoteEditedAt: toIsoTime(block.last_edited_time),
-      ...(hasDiscussions ? { hasDiscussions: true } : {}),
-      hasBodyContent,
+      ...(complete ? { hasDiscussions, hasBodyContent } : hasDiscussions ? { hasDiscussions: true } : {}),
     });
   }
   return rows;
@@ -412,6 +432,7 @@ export async function fetchSessionDatabase(
     workspaceId,
     signal: options.signal,
     deniedIds,
+    requireComplete: true,
     onProgress: options.onProgress ? (p) => options.onProgress?.(`${dbLabel}: ${p}`) : undefined,
   });
   const missingCount = ids.filter((rawId) => {

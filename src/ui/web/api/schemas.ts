@@ -80,16 +80,57 @@ export const SyncProgressSchema = z.object({
   inaccessible: z.number().optional(),
   synced: z.number().optional(),
   phase: z.enum(['pages', 'db_rows']).optional(),
+  phaseStartedAt: z.string().nullable().optional(),
+  phaseCompleted: z.number().optional(),
   currentPageId: z.string().nullable(),
   currentPageTitle: z.string().nullable(),
+  currentPageExists: z.boolean().nullable().optional(),
   recentErrors: z.array(z.string()),
 });
 export type SyncProgress = z.infer<typeof SyncProgressSchema>;
 
+const SyncPageCountsSchema = z.object({
+  total: z.number(),
+  regularPages: z.number(),
+  dbRowPages: z.number(),
+  synced: z.number(),
+  edited: z.number(),
+  diverged: z.number(),
+  error: z.number(),
+  inaccessible: z.number(),
+  deleted: z.number(),
+  changed: z.number(),
+  excluded: z.number(),
+});
+
+const SkippedMetricSchema = z.object({
+  source: z.enum(['live', 'last-scope']),
+  runId: z.string(),
+  mode: z.enum(['scope', 'branch']),
+  count: z.number(),
+});
+
+export const SyncOverviewSchema = z.object({
+  pageCounts: SyncPageCountsSchema,
+  assetCounts: z.object({ saved: z.number(), pending: z.number(), error: z.number() }),
+  tabCounts: z.object({
+    all: z.number(),
+    errors: z.number(),
+    changed: z.number(),
+    excluded: z.number(),
+    assets: z.number(),
+  }),
+  skippedMetric: SkippedMetricSchema.nullable(),
+});
+
 export const StateCountsSchema = z.object({
   total: z.number(),
+  regularPages: z.number(),
   dbRowPages: z.number(),
+  deleted: z.number(),
+  assetErrors: z.number(),
   favorites: z.number(),
+  synced: z.number().optional(),
   edited: z.number(),
   diverged: z.number(),
   errors: z.number(),
@@ -105,7 +146,20 @@ export const BackgroundSyncItemSchema = z.object({
 });
 export type BackgroundSyncItem = z.infer<typeof BackgroundSyncItemSchema>;
 
-export const AppStatePayloadSchema = z.object({
+export const UpdateStatusSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('none') }),
+  z.strictObject({ kind: z.literal('local-build-newer') }),
+  z.strictObject({
+    kind: z.literal('npm-release'),
+    currentVersion: z.string().min(1),
+    latestVersion: z.string().min(1),
+    updateCommand: z.literal('nvault update'),
+  }),
+]);
+export type UpdateStatus = z.infer<typeof UpdateStatusSchema>;
+export const UpdateStatusPayloadSchema = z.strictObject({ updateStatus: UpdateStatusSchema });
+
+export const AppStatePayloadSchema = SyncOverviewSchema.extend({
   version: z.string().optional(),
   profile: z.string(),
   language: z.enum(['en', 'ru']),
@@ -113,7 +167,7 @@ export const AppStatePayloadSchema = z.object({
   autoSyncMinutes: z.number(),
   nextAutoSyncAt: z.string().nullable().optional(),
   assetMaxBytes: z.number().optional(),
-  updateAvailable: z.boolean(),
+  updateStatus: UpdateStatusSchema,
   scopes: z.array(ScopeItemSchema),
   counts: StateCountsSchema,
   progress: SyncProgressSchema,
@@ -178,7 +232,8 @@ export const AssetItemSchema = z.object({
   mime: z.string().nullable(),
   isSecret: z.boolean(),
   autoSecretReason: z.string().nullable(),
-  status: z.string(),
+  status: z.enum(['saved', 'pending', 'error']),
+  lastError: z.string().nullable().optional(),
   sizeBytes: z.number().nullable(),
 });
 export type AssetItem = z.infer<typeof AssetItemSchema>;
@@ -289,24 +344,47 @@ export const SyncRunItemSchema = z.object({
   errorCount: z.number(),
 });
 
-export const SyncMapPayloadSchema = z.object({
-  assetCounts: z.object({ saved: z.number(), pending: z.number(), error: z.number() }),
+const SyncItemSchema = z.discriminatedUnion('kind', [
+  PageSummarySchema.extend({
+    kind: z.literal('page'),
+    isDatabaseRow: z.boolean(),
+    databaseId: z.string().nullable(),
+    syncStatus: z.enum(['synced', 'edited', 'diverged', 'error', 'inaccessible', 'deleted']),
+  }),
+  AssetItemSchema.extend({
+    kind: z.literal('asset'),
+    pageId: z.string(),
+    pageTitle: z.string(),
+    updatedAt: z.string(),
+  }),
+  z.object({
+    kind: z.literal('event'),
+    id: z.string(),
+    runId: z.string(),
+    sequence: z.number(),
+    source: z.enum(['page', 'database', 'asset', 'runtime']),
+    assetId: z.string().optional(),
+    pageId: z.string().nullable(),
+    databaseId: z.string().nullable(),
+    message: z.string(),
+    status: z.literal('error'),
+    storedOutcome: z.union([z.enum(['error', 'inaccessible']), z.boolean()]).nullable(),
+  }),
+]);
+export type SyncItem = z.infer<typeof SyncItemSchema>;
+
+export const SyncMapPayloadSchema = SyncOverviewSchema.extend({
   progress: SyncProgressSchema,
   recentRuns: z.array(SyncRunItemSchema),
-  pages: z.array(PageSummarySchema),
-  scopes: z.array(ScopeItemSchema),
+  skippedRun: SyncRunItemSchema.nullable().optional(),
   autoSyncMinutes: z.number(),
   nextAutoSyncAt: z.string().nullable().optional(),
-  dbRowPages: z.number().optional(),
-  assetErrors: z.array(
-    z.object({
-      id: z.string(),
-      pageId: z.string(),
-      pageTitle: z.string(),
-      originalName: z.string().nullable(),
-      lastError: z.string().nullable(),
-    }),
-  ),
+  result: z.object({
+    items: z.array(SyncItemSchema),
+    total: z.number(),
+    page: z.number(),
+    pageSize: z.literal([25, 50, 100]),
+  }),
 });
 export type SyncMapPayload = z.infer<typeof SyncMapPayloadSchema>;
 

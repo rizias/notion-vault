@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { apiJson } from '@web/api/client.ts';
 import { SyncSummarySchema } from '@web/api/endpointSchemas.ts';
-import type { BreadcrumbItem, PageDiscussionItem } from '@web/api/schemas.ts';
+import type { AssetItem, BreadcrumbItem, PageDiscussionItem } from '@web/api/schemas.ts';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@web/components/ui/dialog.tsx';
 import { DatabaseEmbed } from '../database/DatabaseEmbed.tsx';
 import { isOfflineError, openExternalUrl } from '../shared/openExternal.ts';
@@ -15,7 +15,7 @@ interface ClickDeps {
   target: HTMLElement;
   event: MouseEvent;
   t: (k: string) => string;
-  onOpenPage: (id: string) => Promise<unknown>;
+  onOpenPage: (id: string, hash?: string) => Promise<unknown>;
   onLightbox: (src: string) => void;
 }
 
@@ -24,6 +24,7 @@ const handleInternalPageLink = (link: HTMLAnchorElement, deps: ClickDeps): void 
   const targetId = link.getAttribute('data-page-id');
   const status = link.getAttribute('data-link-status');
   if (!targetId) return;
+  const hash = link.getAttribute('data-page-hash') ?? undefined;
   if (status === 'inaccessible') {
     toast.info(deps.t('linkInaccessible'));
     return;
@@ -36,7 +37,7 @@ const handleInternalPageLink = (link: HTMLAnchorElement, deps: ClickDeps): void 
           toast.error(summary.details[0] || deps.t('linkInaccessible'));
           return;
         }
-        return deps.onOpenPage(targetId);
+        return deps.onOpenPage(targetId, hash);
       })
       .catch((err: unknown) => {
         if (isOfflineError(err)) toast.error(deps.t('serverOffline'));
@@ -44,7 +45,7 @@ const handleInternalPageLink = (link: HTMLAnchorElement, deps: ClickDeps): void 
       });
     return;
   }
-  void deps.onOpenPage(targetId);
+  void deps.onOpenPage(targetId, hash);
 };
 
 const handleContentClick = (deps: ClickDeps): void => {
@@ -99,6 +100,7 @@ const hashHtml = (text: string): string => {
 interface PageHtmlBodyProps {
   pageId: string;
   html: string;
+  assetsById: ReadonlyMap<string, AssetItem>;
   aiView?: boolean;
   refreshKey?: string;
   isFullPageDb?: boolean;
@@ -107,7 +109,7 @@ interface PageHtmlBodyProps {
   breadcrumbs: BreadcrumbItem[];
   inlineDiscussions?: readonly PageDiscussionItem[];
   onAttachedDiscussionIds?: (ids: ReadonlySet<string>) => void;
-  onOpenPage: (id: string) => Promise<unknown>;
+  onOpenPage: (id: string, hash?: string) => Promise<unknown>;
   onRefreshPage: () => Promise<unknown>;
   onLightbox: (src: string) => void;
 }
@@ -155,6 +157,7 @@ const useCommentAnchoring = (
 function PageHtmlBody({
   pageId,
   html,
+  assetsById,
   aiView,
   refreshKey,
   isFullPageDb,
@@ -221,6 +224,8 @@ function PageHtmlBody({
       <PageContentWidgets
         pageId={pageId}
         slots={widgetSlots}
+        aiView={aiView}
+        assetsById={assetsById}
         breadcrumbs={breadcrumbs}
         discussionsByBlock={commentAssignment.byBlockId}
         onOpenPage={stableOpenPage}
@@ -233,6 +238,7 @@ function PageHtmlBody({
 interface PageContentProps {
   pageId: string;
   html: string;
+  assetsById: ReadonlyMap<string, AssetItem>;
   aiView?: boolean;
   refreshKey?: string;
   isFullPageDb?: boolean;
@@ -241,13 +247,14 @@ interface PageContentProps {
   breadcrumbs: BreadcrumbItem[];
   inlineDiscussions?: readonly PageDiscussionItem[];
   onAttachedDiscussionIds?: (ids: ReadonlySet<string>) => void;
-  onOpenPage: (id: string) => Promise<unknown>;
+  onOpenPage: (id: string, hash?: string) => Promise<unknown>;
   onRefreshPage: () => Promise<unknown>;
 }
 
 export function PageContent({
   pageId,
   html,
+  assetsById,
   aiView,
   refreshKey,
   isFullPageDb,
@@ -269,6 +276,7 @@ export function PageContent({
         key={bodyKey}
         pageId={pageId}
         html={html}
+        assetsById={assetsById}
         aiView={aiView}
         refreshKey={refreshKey}
         isFullPageDb={isFullPageDb}

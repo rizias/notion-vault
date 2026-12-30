@@ -24,9 +24,10 @@ import { type DatabasePayload, DatabasePayloadSchema, type DbViewConfig } from '
 import { QueryErrorCard, QueryLoadingCard } from '@web/components/QueryState.tsx';
 import { Badge } from '@web/components/ui/badge.tsx';
 import { Button } from '@web/components/ui/button.tsx';
-import { Card } from '@web/components/ui/card.tsx';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@web/components/ui/collapsible.tsx';
 import { Tabs, TabsList, TabsTrigger } from '@web/components/ui/tabs.tsx';
+import { isUntitledDatabaseTitle } from './columnSizing.ts';
+import { replaceCurrentRouteSearch } from '../state/appRoute.ts';
 import { DatabaseCalendar } from './DatabaseCalendar.tsx';
 import { DatabaseTable } from './DatabaseTable.tsx';
 import { DatabaseBoardView, DatabaseGalleryView, DatabaseListView } from './DatabaseViews.tsx';
@@ -37,6 +38,8 @@ import {
   type SupportedDbViewType,
   viewTypeLabelKey,
 } from './viewEngine.ts';
+
+export { isUntitledDatabaseTitle };
 
 interface DatabaseEmbedProps {
   dbId: string;
@@ -54,8 +57,7 @@ const readUrlViewId = (): string | null => new URLSearchParams(window.location.s
 const writeUrlViewId = (viewId: string): void => {
   const url = new URL(window.location.href);
   if (url.searchParams.get('v') === viewId) return;
-  url.searchParams.set('v', viewId);
-  window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+  replaceCurrentRouteSearch(new URLSearchParams({ v: viewId }).toString());
 };
 
 const ViewTypeIcon = ({ type }: { type: string }) => {
@@ -211,6 +213,7 @@ function DatabaseViewContent(props: {
 }
 
 function DatabaseHeaderBar(props: {
+  dbId: string;
   title: string;
   rowCount: number;
   totalRows?: number;
@@ -230,11 +233,13 @@ function DatabaseHeaderBar(props: {
   return (
     <div
       className={
-        'mb-3 flex min-w-0 flex-wrap items-center justify-between gap-2 border-b ' + 'border-[var(--border)] pb-2'
+        'mb-2 flex min-w-0 flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border)] pb-1.5'
       }
     >
-      <div className="flex min-w-0 max-w-full flex-1 flex-wrap items-center gap-2">
-        {!props.isFullPageDb && <strong className="shrink-0 text-sm">{props.title}</strong>}
+      <div className="flex min-w-0 max-w-full flex-1 flex-wrap items-center gap-1.5">
+        {!props.isFullPageDb && !isUntitledDatabaseTitle(props.title, props.dbId) && (
+          <strong className="shrink-0 text-sm">{props.title}</strong>
+        )}
         {props.views.length > 0 ? (
           <div className="min-w-0 max-w-full overflow-x-auto pb-0.5">
             <Tabs value={props.activeView?.id ?? ''} onValueChange={props.onSelectView} className="max-w-full">
@@ -264,7 +269,7 @@ function DatabaseHeaderBar(props: {
           </Badge>
         )}
       </div>
-      <div className="flex shrink-0 items-center gap-2">
+      <div className="flex shrink-0 items-center gap-1.5">
         {!props.isFullPageDb && props.onToggleExpandedWidth && (
           <Button
             size="sm"
@@ -348,12 +353,14 @@ function DatabaseEmbedFooter(props: {
   );
 }
 
-const useSelectedDatabaseView = (isFullPageDb: boolean | undefined, views: readonly DbViewConfig[]) => {
+const useSelectedDatabaseView = (views: readonly DbViewConfig[]) => {
   const [selectedViewId, setSelectedViewId] = useState<string | null>(() => readUrlViewId());
   useEffect(() => {
+    let previous = readUrlViewId();
     const syncFromLocation = () => {
-      const nextV = readUrlViewId();
-      if (nextV) setSelectedViewId(nextV);
+      const current = readUrlViewId();
+      if (current !== previous) setSelectedViewId(current);
+      previous = current;
     };
     window.addEventListener('nvault:urlchange', syncFromLocation);
     window.addEventListener('popstate', syncFromLocation);
@@ -363,9 +370,6 @@ const useSelectedDatabaseView = (isFullPageDb: boolean | undefined, views: reado
     };
   }, []);
   const activeView = views.length > 0 ? (views.find((v) => v.id === selectedViewId) ?? views[0]) : undefined;
-  useEffect(() => {
-    if (isFullPageDb && activeView && readUrlViewId() !== activeView.id) writeUrlViewId(activeView.id);
-  }, [isFullPageDb, activeView]);
   return { activeView, setSelectedViewId };
 };
 
@@ -386,7 +390,7 @@ export function DatabaseEmbed({
     await query.refetch();
   }, [query]);
   const views = useMemo(() => data?.database.views ?? [], [data]);
-  const { activeView, setSelectedViewId } = useSelectedDatabaseView(isFullPageDb, views);
+  const { activeView, setSelectedViewId } = useSelectedDatabaseView(views);
   const visibleRows = useMemo(() => {
     if (!data) return [];
     const filtered = applyViewFilter(data.rows, activeView?.filter, data.database.schema);
@@ -402,6 +406,7 @@ export function DatabaseEmbed({
   const body = (
     <>
       <DatabaseHeaderBar
+        dbId={dbId}
         title={data.database.title}
         rowCount={visibleRows.length}
         totalRows={remaining > 0 ? totalRows : undefined}
@@ -442,6 +447,6 @@ export function DatabaseEmbed({
   return isFullPageDb ? (
     <div className="not-prose my-2 min-w-0 w-full">{body}</div>
   ) : (
-    <Card className="not-prose my-4 min-w-0 overflow-hidden p-3">{body}</Card>
+    <div className="not-prose my-4 min-w-0">{body}</div>
   );
 }

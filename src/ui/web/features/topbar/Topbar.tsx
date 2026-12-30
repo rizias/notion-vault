@@ -44,6 +44,7 @@ interface TopbarProps {
   onOpenPage: (id: string) => Promise<unknown>;
   onResetFilter: () => void;
   onRefreshState: () => Promise<unknown>;
+  capturePageAction: () => () => boolean;
   onOpenEdit: () => void;
   onOpenDiff: () => void;
   onOpenHistory: () => void;
@@ -56,10 +57,11 @@ const useTopbarActions = (props: TopbarProps) => {
   const page = props.page;
   const runAndRefresh = async (work: () => Promise<void>) => {
     if (!page) return;
+    const current = props.capturePageAction();
     try {
       await work();
       await props.onRefreshState();
-      await props.onOpenPage(page.id);
+      if (current()) await props.onOpenPage(page.id);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     }
@@ -214,10 +216,14 @@ function TopbarPageActions(props: {
           <SelectItem value="branch">{t('lockBranch')}</SelectItem>
         </SelectContent>
       </Select>
-      <Button id="edit-btn" title={t('editTooltip')} onClick={props.onOpenEdit}>
-        <Pencil className="h-3.5 w-3.5" />
-        {t('edit')}
-      </Button>
+      <IconTooltip label={t(props.aiView ? 'editDisabledInAiView' : 'editTooltip')}>
+        <span className="inline-flex" tabIndex={props.aiView ? 0 : undefined}>
+          <Button id="edit-btn" disabled={props.aiView} onClick={props.onOpenEdit}>
+            <Pencil className="h-3.5 w-3.5" />
+            {t('edit')}
+          </Button>
+        </span>
+      </IconTooltip>
       <Button id="diff-btn" title={t('diffTooltip')} onClick={props.onOpenDiff}>
         <GitCompare className="h-3.5 w-3.5" />
         {t('viewDiff')}

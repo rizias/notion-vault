@@ -78,6 +78,24 @@ persisted per-page expand-width toggle (`data-db-expand-width`) switching betwee
 - THEN the database widens to full width without page overflow, the dragged column width persists across reload, and
   Reset widths restores default sizing
 
+### Requirement: Compact inline databases
+
+Inline databases SHALL use a single table frame without an outer `Card`. The header SHALL omit blank titles and
+titles matching the database ID after trimming whitespace and ignoring case and hyphens. It SHALL retain the expand
+control and a tab for every synced view, even when there is just one.
+
+Tables SHALL respect explicit Notion widths. Where widths are missing, tables SHALL estimate compact defaults from
+the property type, header and longest visible line in the first 50 rows, measuring links by label. Headers SHALL show
+subtle property-type icons and reveal sorting and AI visibility controls on hover. Active sort indicators and hidden
+column indicators SHALL remain visible. Wrap and reset controls SHALL remain available independently of filtering.
+
+#### Scenario: Small unnamed inline table
+
+- WHEN an inline database has a UUID fallback title, one synced view and at most five rows
+- THEN its header shows the view tab without the UUID and the empty filter starts behind
+  `[data-table-filter-toggle="1"]`
+- AND activating the search button reveals the input, while larger tables show the input immediately
+
 ### Requirement: Instant on-demand database row card opening and row properties
 
 `GET /api/pages/:id` SHALL include `rowProperties` for database row pages and serve virtual row card details (with

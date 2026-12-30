@@ -1,5 +1,5 @@
 import type { Token } from 'markdown-it';
-import { formatSize, renderAssetControlsSlot, safeDecode } from './media.js';
+import { assetUrl, formatSize, renderAssetControlsSlot, safeDecode } from './media.js';
 import type { MarkdownLinkStatus, RenderAssetInfo, RenderLabels, TocHeading } from './types.js';
 
 export const TOC_SENTINEL = '\u0000NV_TOC_SLOT\u0000';
@@ -58,6 +58,7 @@ export const renderInlineTocHtml = (
 
 export interface LinkAnnotateEnv {
   currentPageId?: string;
+  aiView?: boolean;
   profile?: string;
   linkStatuses?: Record<string, MarkdownLinkStatus>;
   assetsById?: Record<string, RenderAssetInfo>;
@@ -114,8 +115,14 @@ export const renderLinkOpenPrefix = (
 const annotateAssetLink = (token: Token, rawRest: string, env: LinkAnnotateEnv): string => {
   const assetId = safeDecode(/^([^?#]+)/.exec(rawRest)?.[1] ?? rawRest);
   const asset = env.assetsById?.[assetId];
-  const suffix = env.profile ? `?profile=${encodeURIComponent(env.profile)}` : '';
-  token.attrSet('href', `/api/assets/${encodeURIComponent(assetId)}${suffix}`);
+  if (asset?.status === 'error' || asset?.status === 'pending') {
+    token.attrs = token.attrs?.filter(([key]) => !['href', 'target', 'rel'].includes(key)) ?? null;
+    token.attrSet('class', 'nv-file-link is-unavailable');
+    token.attrSet('data-asset-id', assetId);
+    token.attrSet('aria-disabled', 'true');
+    return assetId;
+  }
+  token.attrSet('href', assetUrl(assetId, env.profile, env.aiView));
   token.attrSet('target', '_blank');
   token.attrSet('rel', 'noopener noreferrer');
   token.attrSet('class', `nv-file-link${asset?.isSecret ? ' is-secret' : ''}`);

@@ -1,19 +1,30 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod';
+import { channel } from 'node:diagnostics_channel';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { initProfileFiles, loadConfig } from '../../src/config/loader.js';
+import { createUpdateService, updateService } from '../../src/config/updateNotifier.js';
 import type { NotionDriver, RemotePageSnapshot } from '../../src/drivers/types.js';
 import { AgentReadView } from '../../src/secrets/agentReadView.js';
 import { syncSearchIndexForPage } from '../../src/secrets/searchIndex.js';
 import { VaultStore } from '../../src/storage/vaultStore.js';
 import { startUiServer } from '../../src/ui/server.js';
+import {
+  AssetItemSchema,
+  SyncMapPayloadSchema,
+  SyncOverviewSchema,
+  SyncRunItemSchema,
+  UpdateStatusPayloadSchema,
+  UpdateStatusSchema,
+} from '../../src/ui/web/api/schemas.js';
 import { makeSeedPage, makeTempHome, openTestVault, seedAssetFixture } from '../helpers/seedFixtures.js';
 
 const StateSchema = z.object({
   counts: z.object({ total: z.number() }),
-  updateAvailable: z.boolean(),
+  updateStatus: UpdateStatusSchema,
   backgroundSyncs: z.array(z.object({ profile: z.string() })),
 });
 
@@ -170,6 +181,97 @@ const seedBgSyncFixture = () => {
   return { config, rootId, otherId };
 };
 
+const readUpdateStatus = async (url: string) =>
+  StateSchema.parse(await (await fetch(`${url}/api/state`)).json()).updateStatus;
+const readUpdatePayload = async (url: string) =>
+  UpdateStatusPayloadSchema.parse(await (await fetch(`${url}/api/state?updates=1`)).json());
+
+describe('UI update checks', () => {
+  it('starts the default service without outgoing connections or helper processes in CI with opt-out', async () => {
+    makeTempHome('nv-http-ci-');
+    vi.stubEnv('CI', '1');
+    vi.stubEnv('NO_UPDATE_NOTIFIER', '1');
+    const connections = vi.fn<() => void>();
+    const helpers = vi.fn<() => void>();
+    channel('net.client.socket').subscribe(connections);
+    channel('child_process').subscribe(helpers);
+    onTestFinished(() => {
+      channel('net.client.socket').unsubscribe(connections);
+      channel('child_process').unsubscribe(helpers);
+    });
+    const server = await startUiServer({ config: loadConfig(), host: '127.0.0.1', port: 0 });
+    onTestFinished(() => server.close());
+    await updateService.start();
+    updateService.refresh();
+    expect(connections).not.toHaveBeenCalled();
+    expect(await readUpdateStatus(server.url)).toEqual({ kind: 'none' });
+    expect(connections).toHaveBeenCalledOnce();
+    expect(helpers).not.toHaveBeenCalled();
+  });
+
+  it('retains delayed releases, prioritizes local changes and polls without SQLite', async () => {
+    makeTempHome('nv-http-updates-');
+    const pkg = { name: '@example/vault', version: '0.1.0' };
+    const cache = new Map<string, unknown>();
+    const updates = createUpdateService({
+      env: {},
+      argv: [],
+      isCi: false,
+      packageMeta: () => pkg,
+      now: () => 0,
+      createNotifier: () => ({ config: cache, check: () => undefined, notify: () => undefined }),
+    });
+    const isBuildNewer = vi.fn<() => boolean>(() => false);
+    const server = await startUiServer({ config: loadConfig(), host: '127.0.0.1', port: 0, updates, isBuildNewer });
+    onTestFinished(() => server.close());
+    const release = {
+      kind: 'npm-release',
+      currentVersion: '0.1.0',
+      latestVersion: '0.2.0',
+      updateCommand: 'nvault update',
+    };
+    expect(await readUpdateStatus(server.url)).toEqual({ kind: 'none' });
+    cache.set('update', { name: pkg.name, current: pkg.version, latest: '0.2.0', type: 'minor' });
+    updates.refresh();
+    expect(await readUpdateStatus(server.url)).toEqual(release);
+    const prepare = vi.spyOn(DatabaseSync.prototype, 'prepare');
+    onTestFinished(() => prepare.mockRestore());
+    expect(await readUpdateStatus(server.url)).toEqual(release);
+    expect(prepare).toHaveBeenCalled();
+    prepare.mockClear();
+    expect(await readUpdatePayload(server.url)).toEqual({ updateStatus: release });
+    isBuildNewer.mockReturnValue(true);
+    expect(await readUpdatePayload(server.url)).toEqual({ updateStatus: { kind: 'local-build-newer' } });
+    expect(prepare).not.toHaveBeenCalled();
+    expect(await readUpdateStatus(server.url)).toEqual({ kind: 'local-build-newer' });
+  });
+
+  it('serves requests during startup and stops refreshing on close', async () => {
+    makeTempHome('nv-http-timer-');
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const updates = {
+      start: vi.fn<() => Promise<void>>(() => new Promise<void>(() => undefined)),
+      refresh: vi.fn<() => void>(),
+      status: () => UpdateStatusSchema.parse({ kind: 'none' }),
+      notifyCli: () => undefined,
+    };
+    const server = await startUiServer({ config: loadConfig(), host: '127.0.0.1', port: 0, updates });
+    onTestFinished(() => server.close());
+    expect(updates.start).toHaveBeenCalledOnce();
+    expect(await readUpdatePayload(server.url)).toEqual({ updateStatus: { kind: 'none' } });
+    vi.advanceTimersByTime(59_999);
+    expect(updates.refresh).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(updates.refresh).toHaveBeenCalledOnce();
+    await server.close();
+    vi.advanceTimersByTime(60_000);
+    expect(updates.refresh).toHaveBeenCalledOnce();
+  });
+});
+
 describe('UI HTTP API, search, localization, and multi-profile background sync routes', () => {
   it('locks an unsynced scope root from AI before initial sync', async () => {
     makeTempHome('nv-http-presync-lock-');
@@ -226,7 +328,7 @@ describe('UI HTTP API, search, localization, and multi-profile background sync r
     const stateRes = await fetch(`${server.url}/api/state`);
     const state = StateSchema.parse(await stateRes.json());
     expect(state.counts.total).toBe(1);
-    expect(state.updateAvailable).toBe(false);
+    expect(state.updateStatus).toEqual({ kind: 'none' });
     expect(state.backgroundSyncs).toEqual([]);
 
     const editRes = await fetch(`${server.url}/api/pages/${pageId}`, {
@@ -1234,6 +1336,212 @@ describe('UI HTTP API, search, localization, and multi-profile background sync r
     });
   });
 
+  it('unifies DB-card, page and file counts across state, full status and map', async () => {
+    const { url } = await openSyncMapServer();
+    const state = await fetchJson(
+      url,
+      '/api/state',
+      SyncOverviewSchema.extend({
+        counts: z.object({
+          total: z.number(),
+          dbRowPages: z.number(),
+          edited: z.number(),
+          diverged: z.number(),
+          errors: z.number(),
+          inaccessible: z.number(),
+        }),
+      }),
+    );
+    const status = await fetchJson(url, '/api/sync/status', SyncOverviewSchema);
+    const map = await fetchJson(url, '/api/sync/map', SyncMapPayloadSchema);
+    expect(state.counts).toMatchObject({ total: 4, dbRowPages: 2, diverged: 1, errors: 1, inaccessible: 1 });
+    expect(status.pageCounts).toMatchObject({
+      total: 4,
+      regularPages: 2,
+      dbRowPages: 2,
+      synced: 1,
+      diverged: 1,
+      error: 1,
+      inaccessible: 1,
+    });
+    expect(status.tabCounts).toEqual({ all: 125, errors: 62, assets: 121, changed: 1, excluded: 0 });
+    expect(state).toMatchObject(status);
+    expect(map).toMatchObject(status);
+    expect(map.result.total).toBe(status.tabCounts.all);
+  });
+
+  it('paginates failed and pending assets independently and rejects incompatible filters', async () => {
+    const { url } = await openSyncMapServer();
+    const files = (query: string) => fetchJson(url, '/api/sync/map?' + query, SyncMapPayloadSchema);
+    const errP2 = await files('tab=errors&page=2&pageSize=50');
+    expect(errP2.tabCounts.errors).toBe(62);
+    expect(errP2.result.total).toBe(62);
+    expect(errP2.result.items).toHaveLength(12);
+    const errors = await files('tab=assets&status=error&page=2');
+    expect(errors.result.total).toBe(60);
+    expect(errors.result.items).toHaveLength(10);
+    const pending = await files('tab=assets&status=pending&page=1&pageSize=50');
+    const next = await files('tab=assets&status=pending&page=2&pageSize=50');
+    expect(pending.result.total).toBe(61);
+    expect(pending.result.items).toHaveLength(50);
+    expect(next.result.items).toHaveLength(11);
+    expect(new Set([...pending.result.items, ...next.result.items].map((i) => i.id)).size).toBe(61);
+    expect((await fetch(url + '/api/sync/map?tab=changed&kind=asset')).status).toBe(400);
+  });
+
+  it('keeps the last completed scope skipped count after sixteen newer page runs', async () => {
+    const { url } = await openSyncMapServer();
+    const status = await fetchJson(
+      url,
+      '/api/sync/status',
+      SyncOverviewSchema.extend({
+        skippedRun: SyncRunItemSchema,
+        recentRuns: z.array(SyncRunItemSchema),
+      }),
+    );
+    const map = await fetchJson(url, '/api/sync/map', SyncMapPayloadSchema);
+    expect(status.skippedMetric).toEqual({ source: 'last-scope', mode: 'scope', runId: 'run-scope-last', count: 7 });
+    expect(status.recentRuns).toHaveLength(17);
+    expect(status.recentRuns[16]).toEqual(status.skippedRun);
+    expect(map.skippedRun).toEqual(status.skippedRun);
+    expect(map.skippedMetric).toEqual(status.skippedMetric);
+    expect(map.recentRuns).toEqual(status.recentRuns);
+  });
+
+  it('applies agent redaction to public filenames before AI lists, searches and page details', async () => {
+    const { config, vault, pageId, url } = await openAssetServer();
+    vault.addSecretPhrase(null, 'Cedar');
+    vault.addSecretPhrase(pageId, 'Orchid');
+    const originalName = 'Cedar-Orchid-notes.txt';
+    seedAssetFixture(vault, {
+      ...testAttachment(pageId),
+      originalName,
+      status: 'error',
+      storageZone: null,
+      fileName: null,
+    });
+    const agent = AgentReadView.open(config);
+    onTestFinished(() => agent.close());
+    const name = agent.getAsset('file')?.originalName;
+    expect(name).toBe('[REDACTED:secret]-[REDACTED:secret]-notes.txt');
+    const masked = { isSecret: false, originalName: name };
+    const files = z.object({ total: z.number(), items: z.array(AssetItemSchema) });
+    const map = (q: string) => fetchJson(url, '/api/sync/map?view=ai&q=' + q, SyncMapPayloadSchema);
+    expect((await map('notes')).result.items).toMatchObject([masked]);
+    expect(await fetchJson(url, '/api/sync/assets?view=ai&q=notes', files)).toMatchObject({
+      total: 1,
+      items: [masked],
+    });
+    const page = await fetchJson(
+      url,
+      '/api/pages/' + pageId + '?view=ai',
+      z.object({ assets: z.array(AssetItemSchema) }),
+    );
+    expect(page.assets).toMatchObject([masked]);
+    expect((await map('Cedar')).result.total).toBe(0);
+    expect(await fetchJson(url, '/api/sync/assets?view=ai&q=Cedar', files)).toEqual({ total: 0, items: [] });
+    const human = await fetchJson(url, '/api/sync/map?q=Cedar', SyncMapPayloadSchema);
+    expect(human.result.items).toMatchObject([{ originalName }]);
+  });
+
+  it.each(['', '&thumb=1'])('denies secret and private-only bytes in AI mode %s', async (suffix) => {
+    const { config, vault, pageId, url, sign } = await openAssetServer();
+    const { privateAssetsDir, publicAssetsDir } = config.paths;
+    fs.mkdirSync(path.join(privateAssetsDir, 'thumbs'), { recursive: true });
+    fs.mkdirSync(publicAssetsDir, { recursive: true });
+    fs.writeFileSync(path.join(privateAssetsDir, 'private.txt'), 'private bytes');
+    fs.writeFileSync(path.join(privateAssetsDir, 'thumbs', 'cached.webp'), 'private preview');
+    fs.writeFileSync(path.join(publicAssetsDir, 'public.txt'), 'public bytes');
+    const asset = testAttachment(pageId);
+    const file = (id: string) => fetch(url + '/api/assets/' + id + '?view=ai' + suffix);
+    seedAssetFixture(vault, { ...asset, id: 'secret', isSecret: true });
+    seedAssetFixture(vault, { ...asset, id: 'pending', status: 'pending', isSecret: true, fileName: null });
+    seedAssetFixture(vault, { ...asset, id: 'private' });
+    seedAssetFixture(vault, { ...asset, storageZone: 'public', fileName: 'public.txt' });
+    const denied = await file('secret');
+    expect(denied.status).toBe(403);
+    expect(denied.headers.get('content-type')).toContain('text/plain');
+    expect(await denied.text()).toBe('Forbidden');
+    expect((await file('pending')).status).toBe(403);
+    expect((await file('private')).status).toBe(404);
+    expect(await (await file('file')).text()).toBe('public bytes');
+    expect(sign).not.toHaveBeenCalled();
+    expect(await (await fetch(url + '/api/assets/secret')).text()).toBe('private bytes');
+  });
+
+  it('checks AI secrecy again after downloading and scanning a pending attachment', async () => {
+    const { vault, pageId, url, sign } = await openAssetServer();
+    vault.addSecretPhrase(null, 'Cedar');
+    seedAssetFixture(vault, { ...testAttachment(pageId), storageZone: null, fileName: null, status: 'pending' });
+    const response = await fetch(url + '/api/assets/file?view=ai&thumb=1');
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect(vault.getAsset('file')).toMatchObject({ autoSecretReason: 'manual_phrase', storageZone: 'private' });
+    expect(response.status).toBe(403);
+    expect(await response.text()).toBe('Forbidden');
+  });
+
+  it('keeps AI mode on rendered file, image and thumbnail requests', async () => {
+    const { vault, pageId, url } = await openAssetServer();
+    const localMarkdown = '[Download](nvault-asset://file)\n\n![Photo](nvault-asset://photo)';
+    vault.upsertPage(makeSeedPage({ id: pageId, title: 'Attachments', localMarkdown }));
+    const asset = testAttachment(pageId);
+    seedAssetFixture(vault, { ...asset, storageZone: 'public' });
+    seedAssetFixture(vault, { ...asset, id: 'photo', mime: 'image/png', storageZone: 'public' });
+    const page = await fetchJson(url, '/api/pages/' + pageId + '?view=ai', z.object({ html: z.string() }));
+    expect(page.html).toMatch(/href="\/api\/assets\/file\?[^"]*view=ai/);
+    expect(page.html).toMatch(/src="\/api\/assets\/photo\?thumb=1[^"]*view=ai/);
+    expect(page.html).toMatch(/data-full-src="\/api\/assets\/photo\?[^"]*view=ai/);
+  });
+
+  it('masks private assets before AI search and pagination on the map, legacy routes and reader', async () => {
+    const { url, secretAssetId, pageId } = await openSyncMapServer();
+    const masked = {
+      id: secretAssetId,
+      originalName: '[REDACTED FILE]',
+      lastError: null,
+      autoSecretReason: null,
+      mime: null,
+      sizeBytes: null,
+    };
+    const aiMap = await fetchJson(url, '/api/sync/map?tab=errors&kind=asset&view=ai&q=redacted', SyncMapPayloadSchema);
+    expect(aiMap.result.items).toMatchObject([masked]);
+    const aiFiles = z.object({ total: z.number(), items: z.array(AssetItemSchema) });
+    const files = await fetchJson(url, '/api/sync/assets?view=ai&q=redacted', aiFiles);
+    expect(files).toMatchObject({ total: 1, items: [masked] });
+    expect(await fetchJson(url, '/api/sync/asset-errors?view=ai&q=redacted', aiFiles)).toEqual(files);
+    expect(await fetchJson(url, '/api/sync/assets?view=ai&q=secret-notes', aiFiles)).toEqual({ total: 0, items: [] });
+    const hidden = await fetchJson(url, '/api/sync/map?view=ai&q=secret-notes', SyncMapPayloadSchema);
+    expect(hidden.result.total).toBe(0);
+    const page = await fetchJson(
+      url,
+      '/api/pages/' + pageId + '?view=ai',
+      z.object({ assets: z.array(AssetItemSchema) }),
+    );
+    expect(page.assets.find((item) => item.id === secretAssetId)).toMatchObject(masked);
+    const privatePage = await fetchJson(url, '/api/sync/pages?view=ai&q=Blocked', SyncDiagPagesSchema);
+    expect(privatePage.total).toBe(0);
+  });
+
+  it('serves SPA index.html for top-level routes and returns 404 for malformed nested page routes', async () => {
+    const { config } = seedSyncMapAndSpaFixture();
+    const server = await startUiServer({ config, host: '127.0.0.1', port: 0, autoSyncIntervalMs: 0 });
+    onTestFinished(() => server.close());
+    const syncMapRes = await fetch(`${server.url}/sync-map`);
+    const libRes = await fetch(`${server.url}/library`);
+    const privRes = await fetch(`${server.url}/privacy`);
+    const nestedPageRes = await fetch(`${server.url}/page/a/b`);
+    expect(syncMapRes.status).toBe(200);
+    expect(libRes.status).toBe(200);
+    expect(privRes.status).toBe(200);
+    expect((await syncMapRes.text()).toLowerCase()).toContain('<!doctype html>');
+    expect(nestedPageRes.status).toBe(404);
+    expect((await fetch(server.url + '/page/a%2Fb')).status).toBe(404);
+    expect((await fetch(server.url + '/page/%FE')).status).toBe(404);
+    expect((await fetch(server.url + '/page/bad%')).status).toBe(404);
+    expect((await fetch(server.url + '/page/')).status).toBe(404);
+    expect((await fetch(server.url + '/page/card%20one')).status).toBe(200);
+  });
+
   it('streams standalone HTML via GET /api/pages/:id/export-html and enforces 403 on locked clean pages', async () => {
     const { config, pid, uid } = seedHiddenUserFixture();
     const lockedId = '00000000-0000-4000-8000-000000000899';
@@ -1335,7 +1643,127 @@ describe('UI HTTP API, search, localization, and multi-profile background sync r
     expect(defPayload.outPath.toLowerCase()).not.toContain('handbook');
     expect(path.basename(defPayload.outPath)).toMatch(/^root-\d{8}-\d{6}$/);
   });
+
+  it('serves unified counts, paginated asset/page diagnostics, aiView redaction, and SPA routes', async () => {
+    const { config, pageId } = seedSyncDiagnosticsHttpFixture();
+    const server = await startUiServer({ config, host: '127.0.0.1', port: 0, autoSyncIntervalMs: 0 });
+    onTestFinished(() => server.close());
+    const state = await fetchJson(server.url, '/api/state', SyncDiagStateSchema);
+    const status = await fetchJson(server.url, '/api/sync/status', SyncDiagStatusSchema);
+    const map = await fetchJson(server.url, '/api/sync/map', SyncDiagMapSchema);
+    expect(state.counts).toMatchObject({
+      total: 3,
+      regularPages: 1,
+      dbRowPages: 2,
+      synced: 1,
+      diverged: 1,
+      inaccessible: 1,
+      errors: 0,
+    });
+    expect(status.pageCounts).toMatchObject({ total: 3, inaccessible: 1, error: 0 });
+    expect(map.pageCounts).toMatchObject({ total: 3, dbRowPages: 2 });
+    expect(status.assetErrorsTotal).toBe(51);
+    expect(map.assetErrorsTotal).toBe(51);
+    expect(status.assetErrors[0]?.lastError).not.toContain('secret.example');
+    const errP2 = await fetchJson(server.url, '/api/sync/assets?status=error&offset=50&limit=50', SyncDiagAssetsSchema);
+    const errAlias = await fetchJson(server.url, '/api/sync/asset-errors?offset=50&limit=50', SyncDiagAssetsSchema);
+    expect(errP2.total).toBe(51);
+    expect(errP2.items).toHaveLength(1);
+    expect(errAlias.items).toHaveLength(1);
+    const pending = await fetchJson(server.url, '/api/sync/assets?status=pending', SyncDiagAssetsSchema);
+    expect(pending.total).toBe(1);
+    const inacc = await fetchJson(server.url, '/api/sync/pages?status=inaccessible', SyncDiagPagesSchema);
+    expect(inacc.items).toEqual([expect.objectContaining({ id: 'card-inacc', isDatabaseRow: true })]);
+    const aiPage = await fetchJson(server.url, `/api/pages/${pageId}?view=ai`, SyncDiagAiPageSchema);
+    expect(aiPage.page.lastError).toBeNull();
+    expect(aiPage.orphanAssets.find((a) => a.lastError !== null)?.lastError).toBe('HTTP 429');
+    expect((await fetch(`${server.url}/library`)).status).toBe(200);
+    expect((await fetch(`${server.url}/sync-map`)).status).toBe(200);
+    expect((await fetch(`${server.url}/privacy`)).status).toBe(200);
+  });
 });
+
+const SyncDiagStateSchema = z.object({
+  counts: z.object({
+    total: z.number(),
+    regularPages: z.number(),
+    dbRowPages: z.number(),
+    synced: z.number(),
+    diverged: z.number(),
+    inaccessible: z.number(),
+    errors: z.number(),
+  }),
+});
+const SyncDiagStatusSchema = z.object({
+  pageCounts: z.object({ total: z.number(), inaccessible: z.number(), error: z.number() }),
+  assetErrorsTotal: z.number(),
+  assetErrors: z.array(z.object({ lastError: z.string().nullable() })),
+});
+const SyncDiagMapSchema = z.object({
+  pageCounts: z.object({ total: z.number(), dbRowPages: z.number() }),
+  assetErrorsTotal: z.number(),
+});
+const SyncDiagAssetsSchema = z.object({
+  total: z.number(),
+  items: z.array(z.object({ id: z.string(), status: z.string(), lastError: z.string().nullable() })),
+});
+const SyncDiagPagesSchema = z.object({
+  total: z.number(),
+  items: z.array(z.object({ id: z.string(), isDatabaseRow: z.boolean() })),
+});
+const SyncDiagAiPageSchema = z.object({
+  page: z.object({ lastError: z.string().nullable() }),
+  orphanAssets: z.array(z.object({ lastError: z.string().nullable() })),
+});
+const fetchJson = async <T>(baseUrl: string, pathname: string, schema: z.ZodType<T>): Promise<T> =>
+  schema.parse(await (await fetch(`${baseUrl}${pathname}`)).json());
+
+const seedSyncDiagnosticsHttpFixture = () => {
+  makeTempHome('nv-http-sync-diag-');
+  const { config, vault } = openTestVault();
+  const pageId = '00000000-0000-4000-8000-000000007201';
+  const now = '2026-12-28T00:00:00.000Z';
+  vault.upsertPage(makeSeedPage({ id: pageId, title: 'Main Doc', syncStatus: 'synced', lastError: 'internal err' }));
+  vault.upsertPage(makeSeedPage({ id: 'card-div', title: 'Div Card', isDatabaseRow: true, syncStatus: 'diverged' }));
+  vault.upsertPage(
+    makeSeedPage({ id: 'card-inacc', title: 'Blocked Card', isDatabaseRow: true, syncStatus: 'inaccessible' }),
+  );
+  Array.from({ length: 51 }, (_, i) => i).forEach((i) => {
+    seedAssetFixture(vault, {
+      id: `http-err-${String(i).padStart(2, '0')}`,
+      pageId,
+      sourceUrl: `https://secret.example/file-${i}.png`,
+      originalName: `fail-${String(i).padStart(2, '0')}.png`,
+      mime: 'image/png',
+      ext: '.png',
+      sha256: null,
+      sizeBytes: 0,
+      fileName: null,
+      status: 'error',
+      storageZone: null,
+      isSecret: false,
+      lastError: 'HTTP 429 from https://secret.example/file?token=xyz',
+      updatedAt: now,
+    });
+  });
+  seedAssetFixture(vault, {
+    id: 'http-pend-01',
+    pageId,
+    sourceUrl: 'https://example.test/wait.bin',
+    originalName: 'wait.bin',
+    mime: 'application/octet-stream',
+    ext: '.bin',
+    sha256: null,
+    sizeBytes: 0,
+    fileName: null,
+    status: 'pending',
+    storageZone: null,
+    isSecret: false,
+    lastError: null,
+    updatedAt: now,
+  });
+  return { config, pageId };
+};
 
 const seedClosedBgSyncFixture = () => {
   initProfileFiles('default');
@@ -1511,4 +1939,147 @@ const seedOfflineUrlSearchFixture = () => {
   globexVault.upsertPage(makeSeedPage({ id: otherPageId, title: 'Globex Offline Doc' }));
   globexVault.close();
   return { config: acmeCfg, hostId, dbId, cardPageId, otherPageId };
+};
+
+const seedSyncMapAndSpaFixture = () => {
+  makeTempHome('nv-http-syncmap-spa-');
+  const { config, vault } = openTestVault('default');
+  const pOk = '00000000-0000-4000-8000-000000009101';
+  const pInacc = '00000000-0000-4000-8000-000000009102';
+  const cErr = '00000000-0000-4000-8000-000000009103';
+  const cDiv = '00000000-0000-4000-8000-000000009104';
+  const dbId = '00000000-0000-4000-8000-000000009105';
+  const secretAssetId = 'asset-err-00';
+  vault.upsertPage(makeSeedPage({ id: pOk, title: 'Healthy Page', syncStatus: 'synced' }));
+  vault.upsertPage(
+    makeSeedPage({
+      id: pInacc,
+      title: 'Blocked Page',
+      syncStatus: 'inaccessible',
+      lastError: '403',
+      secretLock: 'page',
+    }),
+  );
+  vault.upsertPage(
+    makeSeedPage({ id: cErr, title: 'Failed Card', isDatabaseRow: true, databaseId: dbId, syncStatus: 'error' }),
+  );
+  vault.upsertPage(
+    makeSeedPage({ id: cDiv, title: 'Diverged Card', isDatabaseRow: true, databaseId: dbId, syncStatus: 'diverged' }),
+  );
+  seedAssetFixture(vault, {
+    id: secretAssetId,
+    pageId: pOk,
+    sourceUrl: 'https://files.example.test/broken-0',
+    originalName: 'secret-notes.pdf',
+    mime: 'application/pdf',
+    ext: '.pdf',
+    sha256: null,
+    sizeBytes: 123,
+    isSecret: true,
+    status: 'error',
+    storageZone: null,
+    fileName: null,
+    lastError: 'HTTP 403 https://secret.example.test/?token=abc',
+    updatedAt: '2026-12-30T00:00:00.000Z',
+  });
+  Array.from({ length: 59 }, (_, rawIdx) => {
+    const idx = rawIdx + 1;
+    seedAssetFixture(vault, {
+      id: `asset-err-${String(idx).padStart(2, '0')}`,
+      pageId: pOk,
+      sourceUrl: `https://files.example.test/broken-${idx}`,
+      originalName: `broken-${idx}.png`,
+      mime: 'image/png',
+      ext: '.png',
+      sha256: null,
+      sizeBytes: 123,
+      isSecret: false,
+      status: 'error',
+      storageZone: null,
+      fileName: null,
+      lastError: 'Asset download returned HTTP 429',
+      updatedAt: `2026-12-30T00:${String(idx).padStart(2, '0')}:00.000Z`,
+    });
+  });
+  Array.from({ length: 61 }, (_, idx) =>
+    seedAssetFixture(vault, {
+      id: `asset-pending-${idx}`,
+      pageId: pOk,
+      sourceUrl: `https://files.example.test/pending-${idx}`,
+      originalName: `queued-${idx}.pdf`,
+      mime: 'application/pdf',
+      ext: '.pdf',
+      sha256: null,
+      sizeBytes: 45,
+      isSecret: false,
+      status: 'pending',
+      storageZone: null,
+      fileName: null,
+      lastError: null,
+      updatedAt: `2026-12-30T01:${String(idx % 60).padStart(2, '0')}:00.000Z`,
+    }),
+  );
+  vault.recordSyncRun({
+    id: 'run-scope-last',
+    startedAt: '2026-12-29T10:00:00.000Z',
+    finishedAt: '2026-12-29T10:05:00.000Z',
+    mode: 'scope',
+    syncedCount: 2,
+    skippedCount: 7,
+    divergedCount: 1,
+    errorCount: 1,
+  });
+  Array.from({ length: 16 }, (_, idx) =>
+    vault.recordSyncRun({
+      id: `run-page-${idx}`,
+      startedAt: `2026-12-29T11:${String(idx).padStart(2, '0')}:00.000Z`,
+      finishedAt: `2026-12-29T11:${String(idx).padStart(2, '0')}:05.000Z`,
+      mode: 'page',
+      syncedCount: 1,
+      skippedCount: 0,
+      divergedCount: 0,
+      errorCount: 0,
+    }),
+  );
+  return { config, secretAssetId, pageId: pOk };
+};
+
+const testAttachment = (pageId: string): Parameters<typeof seedAssetFixture>[1] => ({
+  id: 'file',
+  blockId: 'block',
+  pageId,
+  sourceUrl: 'https://files.example.test/note',
+  originalName: 'note.txt',
+  mime: 'text/plain',
+  ext: '.txt',
+  sha256: null,
+  sizeBytes: 13,
+  status: 'saved',
+  storageZone: 'private',
+  fileName: 'private.txt',
+  thumbName: 'cached.webp',
+  isSecret: false,
+  lastError: null,
+  updatedAt: new Date().toISOString(),
+});
+
+const openAssetServer = async () => {
+  makeTempHome();
+  const { config, vault } = openTestVault();
+  const pageId = '00000000-0000-4000-8000-000000009111';
+  vault.upsertPage(makeSeedPage({ id: pageId, title: 'Attachments' }));
+  const sign = vi.fn<NotionDriver['resolveAssetDownloads']>(
+    async () => new Map([['file', { url: 'data:text/plain,Cedar', headers: {} }]]),
+  );
+  const driverOverride = { ...makeBlockingDriver('unused').driver, resolveAssetDownloads: sign };
+  const server = await startUiServer({ config, host: '127.0.0.1', port: 0, autoSyncIntervalMs: 0, driverOverride });
+  onTestFinished(() => server.close());
+  return { config, vault, pageId, sign, url: server.url };
+};
+
+const openSyncMapServer = async () => {
+  const { config, secretAssetId, pageId } = seedSyncMapAndSpaFixture();
+  const server = await startUiServer({ config, host: '127.0.0.1', port: 0, autoSyncIntervalMs: 0 });
+  onTestFinished(() => server.close());
+  return { url: server.url, secretAssetId, pageId };
 };

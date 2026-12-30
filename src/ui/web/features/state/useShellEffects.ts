@@ -1,4 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { getActiveApiProfile } from '@web/api/client.ts';
+import { currentLocation, type NavigationEntry, sessionBounds } from './appRoute.ts';
+import { saveLastRoute } from './uiPersistence.ts';
 
 export const useThemeSync = () => {
   const [dark, setDark] = useState(() => localStorage.getItem('nv-theme') === 'dark');
@@ -34,3 +37,25 @@ export const useKeyboardNav = (
     return () => window.removeEventListener('keydown', onKey);
   }, [navigateHistory, setSearchOpen]);
 };
+
+export function useRouteHistory(navGenRef: React.RefObject<number>, setPageLoading: (next: boolean) => void) {
+  const [entry, setEntry] = useState<NavigationEntry | null>(null);
+  useEffect(() => {
+    const changed = () => {
+      navGenRef.current += 1;
+      setPageLoading(false);
+      const current = currentLocation(getActiveApiProfile() ?? '').entry;
+      if (current) saveLastRoute(current);
+      setEntry(current);
+    };
+    window.addEventListener('nvault:urlchange', changed);
+    return () => {
+      window.removeEventListener('nvault:urlchange', changed);
+    };
+  }, [navGenRef, setPageLoading]);
+  const navigateHistory = useCallback((delta: -1 | 1) => {
+    const bounds = sessionBounds(currentLocation(getActiveApiProfile() ?? '').entry);
+    if (delta === -1 ? bounds.canGoBack : bounds.canGoForward) window.history.go(delta);
+  }, []);
+  return { entry, navigateHistory, ...sessionBounds(entry) };
+}

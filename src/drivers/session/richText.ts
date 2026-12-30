@@ -240,6 +240,37 @@ const markPriority = (mark: unknown): number => {
   return 3;
 };
 
+const styleKey = (marks: readonly unknown[]): string | null => {
+  if (marks.length === 0) return '';
+  const styles = new Set<string>();
+  for (const mark of marks) {
+    if (!Array.isArray(mark) || typeof mark[0] !== 'string') return null;
+    const tag = mark[0];
+    if (Object.hasOwn(WRAP_TAGS, tag)) styles.add(tag);
+    else if (tag === 'h' && typeof mark[1] === 'string') styles.add(`h:${mark[1]}`);
+    else return null;
+  }
+  return JSON.stringify([...styles].sort());
+};
+
+const coalesceTextParts = (property: readonly unknown[]): NotionRichTextPart[] => {
+  const parts: NotionRichTextPart[] = [];
+  let previousKey: string | null = null;
+  for (const part of property) {
+    if (!Array.isArray(part) || typeof part[0] !== 'string') {
+      previousKey = null;
+      continue;
+    }
+    const marks: unknown[] = Array.isArray(part[1]) ? part[1] : [];
+    const key = styleKey(marks);
+    const previous = parts.at(-1);
+    if (previous && key !== null && key === previousKey) previous[0] += part[0];
+    else parts.push([part[0], marks]);
+    previousKey = key;
+  }
+  return parts;
+};
+
 export const renderRichText = (
   property: unknown,
   origin: string,
@@ -247,13 +278,11 @@ export const renderRichText = (
   map?: NotionRecordMap,
 ): string => {
   if (!Array.isArray(property)) return '';
-  return property
-    .map((part) => {
-      if (!Array.isArray(part) || typeof part[0] !== 'string') return '';
-      if (!Array.isArray(part[1])) return part[0];
-      const marks: unknown[] = part[1];
+  return coalesceTextParts(property)
+    .map(([text, marks]) => {
+      if (!marks?.length) return text;
       const ordered = [...marks].sort((a, b) => markPriority(a) - markPriority(b));
-      return ordered.reduce<string>((acc, mark) => applySingleMark(acc, mark, origin, links, map), part[0]);
+      return ordered.reduce<string>((acc, mark) => applySingleMark(acc, mark, origin, links, map), text);
     })
     .join('');
 };

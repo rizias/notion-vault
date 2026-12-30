@@ -1,12 +1,17 @@
 import { z } from 'zod';
 import { computeEffectivelyLockedPageIds } from '../secrets/policy.js';
+import { withReadTransaction } from '../storage/db.js';
 import { normalizeNotionId } from '../storage/links.js';
+import type { SyncStatus } from '../storage/vaultTypes.js';
 import { retryPendingAssets } from '../sync/assetRetry.js';
+import { sanitizeDiagnosticError } from '../sync/download.js';
 import { runSync } from '../sync/engine.js';
 import { sendApiError } from './apiErrors.js';
 import { readBody, type RouteContext, sendJson, summarizePage } from './httpUtils.js';
 import type { RouteRequest } from './routeRequest.js';
 import { SyncConflictError } from './syncCoordinator.js';
+
+import { projectProgress, queryAiDiagnostics, querySyncMap, readSyncOverview } from './syncOverview.js';
 
 const ExclusionBodySchema = z.object({ pageId: z.string().catch(''), reason: z.string().catch('') });
 const SyncTriggerBodySchema = z.object({ force: z.boolean().catch(false), async: z.boolean().catch(false) });
@@ -80,87 +85,111 @@ const handleSyncTrigger = async (ctx: RouteContext, route: RouteRequest): Promis
   }
 };
 
-const collectAssetErrors = (ctx: RouteContext, titleById: Map<string, string>) =>
-  ctx.vault
-    .listAllAssets('error')
-    .slice(0, 50)
-    .map((a) => ({
-      id: a.id,
-      pageId: a.pageId,
-      pageTitle: titleById.get(a.pageId) ?? a.pageId,
-      originalName: a.originalName,
-      lastError: a.lastError,
-    }));
+const parsePaginationParams = (url: URL): { offset: number; limit: number; q: string } => {
+  const rawOffset = Number(url.searchParams.get('offset') ?? '0');
+  const rawLimit = Number(url.searchParams.get('limit') ?? '50');
+  const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0;
+  const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(Math.floor(rawLimit), 200) : 50;
+  return { offset, limit, q: (url.searchParams.get('q') ?? '').trim() };
+};
 
-const sendSyncMap = (ctx: RouteContext, route: RouteRequest): void => {
-  const allPages = ctx.vault.listPageSummaries(true);
-  const rawPages = allPages.filter((p) => !p.isDatabaseRow);
-  const titleById = new Map(allPages.map((p) => [p.id, p.title]));
+const ALLOWED_DIAG_STATUSES: readonly SyncStatus[] = ['error', 'inaccessible', 'diverged', 'edited'];
+
+const parseDiagStatuses = (raw: string | null): SyncStatus[] => {
+  if (!raw || raw.trim() === '') return ['error', 'inaccessible'];
+  const requested = raw.split(',').map((s) => s.trim());
+  const valid = ALLOWED_DIAG_STATUSES.filter((s) => requested.includes(s));
+  return valid.length > 0 ? valid : ['error', 'inaccessible'];
+};
+
+const diagnosticAssets = (
+  ctx: RouteContext,
+  status: 'error' | 'pending',
+  opts: ReturnType<typeof parsePaginationParams>,
+  ai: boolean,
+) => {
+  if (ai) return queryAiDiagnostics(ctx, { status }, opts);
+  const page = ctx.vault.listAssetsPageByStatus(status, opts);
+  return {
+    total: page.total,
+    items: page.items.map((a) => ({ ...a, lastError: a.lastError ? sanitizeDiagnosticError(a.lastError) : null })),
+  };
+};
+
+const sendSyncAssetsPage = (ctx: RouteContext, route: RouteRequest, forcedStatus?: 'error' | 'pending'): void => {
+  const status = forcedStatus ?? (route.url.searchParams.get('status') === 'pending' ? 'pending' : 'error');
+  const opts = parsePaginationParams(route.url);
+  const result = diagnosticAssets(ctx, status, opts, route.url.searchParams.get('view') === 'ai');
+  sendJson(route.res, 200, { status, offset: opts.offset, limit: opts.limit, ...result });
+};
+
+const sendSyncPagesByStatus = (ctx: RouteContext, route: RouteRequest): void => {
+  const statuses = parseDiagStatuses(route.url.searchParams.get('status'));
+  const { offset, limit, q } = parsePaginationParams(route.url);
+  if (route.url.searchParams.get('view') === 'ai') {
+    const page = queryAiDiagnostics(ctx, { statuses }, { offset, limit, q });
+    sendJson(route.res, 200, { statuses, offset, limit, ...page });
+    return;
+  }
+  const page = ctx.vault.listPagesByStatusPage(statuses, { offset, limit, q });
   const lockedIds = computeEffectivelyLockedPageIds(ctx.vault.db);
   const excludedIds = ctx.vault.computeExcludedPageIds();
-  const pages = rawPages.map((p) =>
-    summarizePage(p, lockedIds.has(p.id), excludedIds.has(p.id), ctx.config.profileName),
-  );
   sendJson(route.res, 200, {
-    scopes: ctx.vault.listScopes(),
-    exclusions: ctx.vault.listExclusions(),
-    pages,
-    dbRowPages: allPages.length - rawPages.length,
-    assetCounts: ctx.vault.getAssetCounts(),
-    assetErrors: collectAssetErrors(ctx, titleById),
-    progress: ctx.progress.getSnapshot(),
-    autoSyncMinutes: ctx.autoSyncMinutes,
-    nextAutoSyncAt: ctx.getNextAutoSyncAt(),
-    recentRuns: ctx.vault.listSyncRuns(15),
+    statuses,
+    offset,
+    limit,
+    total: page.total,
+    items: page.items.map((p) => ({
+      ...summarizePage(p, lockedIds.has(p.id), excludedIds.has(p.id), ctx.config.profileName),
+      isDatabaseRow: p.isDatabaseRow,
+      lastError: p.lastError ? sanitizeDiagnosticError(p.lastError) : null,
+    })),
   });
 };
 
-const summarizePageCounts = (ctx: RouteContext) => {
-  const allPages = ctx.vault.listPageSummaries(true);
-  const regular = allPages.filter((p) => !p.isDatabaseRow);
-  const counts = {
-    total: allPages.length,
-    regularPages: regular.length,
-    dbRowPages: allPages.length - regular.length,
-    synced: 0,
-    edited: 0,
-    diverged: 0,
-    inaccessible: 0,
-    error: 0,
-  };
-  for (const page of allPages) {
-    if (page.syncStatus === 'synced') counts.synced += 1;
-    else if (page.syncStatus === 'edited') counts.edited += 1;
-    else if (page.syncStatus === 'diverged') counts.diverged += 1;
-    else if (page.syncStatus === 'inaccessible') counts.inaccessible += 1;
-    else if (page.syncStatus === 'error') counts.error += 1;
-  }
-  return { counts, titleById: new Map(allPages.map((p) => [p.id, p.title])) };
-};
-
 const handleSyncGet = (ctx: RouteContext, route: RouteRequest): boolean => {
-  if (route.url.pathname === '/api/sync/status') {
-    if (route.url.searchParams.get('lite') === '1') {
-      sendJson(route.res, 200, {
-        progress: ctx.progress.getSnapshot(),
-        backgroundSyncs: ctx.listBackgroundSyncs(),
-      });
-      return true;
-    }
-    const { counts, titleById } = summarizePageCounts(ctx);
-    sendJson(route.res, 200, {
-      progress: ctx.progress.getSnapshot(),
-      backgroundSyncs: ctx.listBackgroundSyncs(),
-      nextAutoSyncAt: ctx.getNextAutoSyncAt(),
-      recentRuns: ctx.vault.listSyncRuns(15),
-      assetCounts: ctx.vault.getAssetCounts(),
-      assetErrors: collectAssetErrors(ctx, titleById),
-      pageCounts: counts,
-    });
+  const { pathname, searchParams } = route.url;
+  if (pathname === '/api/sync/asset-errors') return (sendSyncAssetsPage(ctx, route, 'error'), true);
+  if (pathname === '/api/sync/assets') return (sendSyncAssetsPage(ctx, route), true);
+  if (pathname === '/api/sync/pages') return (sendSyncPagesByStatus(ctx, route), true);
+  if (pathname !== '/api/sync/status' && pathname !== '/api/sync/map') return false;
+  const ai = searchParams.get('view') === 'ai';
+  const backgroundSyncs = ctx.listBackgroundSyncs().map((entry) => ({
+    ...entry,
+    progress: projectProgress(entry.progress, ai),
+  }));
+  if (pathname === '/api/sync/status' && searchParams.get('lite') === '1') {
+    sendJson(route.res, 200, { progress: projectProgress(ctx.progress.getSnapshot(), ai), backgroundSyncs });
     return true;
   }
-  if (route.url.pathname !== '/api/sync/map') return false;
-  sendSyncMap(ctx, route);
+  const payload = withReadTransaction(ctx.vault.db, () => {
+    const common = { recentRuns: ctx.vault.listSyncRuns(30), nextAutoSyncAt: ctx.getNextAutoSyncAt() };
+    if (pathname === '/api/sync/map') {
+      const map = querySyncMap(ctx, searchParams);
+      return {
+        ...common,
+        ...map,
+        autoSyncMinutes: ctx.autoSyncMinutes,
+        assetErrorsTotal: map.assetCounts.error,
+        dbRowPages: map.pageCounts.dbRowPages,
+      };
+    }
+    const { progress, pageCounts, assetCounts, tabCounts, skippedMetric, skippedRun } = readSyncOverview(ctx, ai);
+    const { items } = diagnosticAssets(ctx, 'error', { offset: 0, limit: 50, q: '' }, ai);
+    return {
+      ...common,
+      progress,
+      backgroundSyncs,
+      pageCounts,
+      assetCounts,
+      tabCounts,
+      skippedMetric,
+      skippedRun,
+      assetErrorsTotal: assetCounts.error,
+      assetErrors: items,
+    };
+  });
+  sendJson(route.res, 200, payload);
   return true;
 };
 
@@ -190,10 +219,38 @@ const handleSyncCancel = async (ctx: RouteContext, route: RouteRequest): Promise
   });
 };
 
+const handleAssetsRetryPost = async (ctx: RouteContext, route: RouteRequest): Promise<void> => {
+  if (!hasConfiguredAuth(ctx)) {
+    sendApiError(ctx, route.res, 400, 'notion_not_connected');
+    return;
+  }
+  const body = SyncTriggerBodySchema.parse(await readBody(route.req));
+  const wantAsync = route.url.searchParams.get('async') === '1' || body.async;
+  if (wantAsync) {
+    if (ctx.syncCoordinator.isBusy()) {
+      sendApiError(ctx, route.res, 409, 'sync_busy');
+      return;
+    }
+    void ctx.syncCoordinator
+      .runExclusive('assets', (signal) =>
+        retryPendingAssets(ctx.vault, ctx.config, ctx.driverOverride, { signal, progress: ctx.progress }),
+      )
+      .catch((err: unknown) =>
+        ctx.progress.fail(sanitizeDiagnosticError(err instanceof Error ? err.message : String(err))),
+      );
+    sendJson(route.res, 202, {
+      started: true,
+      progress: ctx.progress.getSnapshot(),
+      backgroundSyncs: ctx.listBackgroundSyncs(),
+    });
+    return;
+  }
+  sendJson(route.res, 200, await retryPendingAssets(ctx.vault, ctx.config, ctx.driverOverride));
+};
+
 const handleSyncPost = async (ctx: RouteContext, route: RouteRequest): Promise<boolean> => {
   if (route.url.pathname === '/api/assets/retry') {
-    if (!hasConfiguredAuth(ctx)) sendApiError(ctx, route.res, 400, 'notion_not_connected');
-    else sendJson(route.res, 200, await retryPendingAssets(ctx.vault, ctx.config, ctx.driverOverride));
+    await handleAssetsRetryPost(ctx, route);
     return true;
   }
   if (route.url.pathname === '/api/sync/cancel') {

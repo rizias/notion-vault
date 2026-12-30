@@ -143,6 +143,9 @@ export class VaultStore {
   getPageVersionMetas = (ids: readonly string[]) => pages.getPageVersionMetas(this.db, ids);
   listExistingPageIds = (ids: readonly string[]) => pages.listExistingPageIds(this.db, ids);
   listPageSummaries = (includeRows = false): PageSummaryRecord[] => pages.listPageSummaryRecords(this.db, includeRows);
+  getPageCounts = () => pages.getVaultPageCounts(this.db);
+  listPagesByStatusPage = (statuses: readonly SyncStatus[], opts?: { offset?: number; limit?: number; q?: string }) =>
+    pages.listPagesByStatusPage(this.db, statuses, opts);
   getPage = (id: string): PageRecord | undefined => pages.getPageRecord(this.db, id);
   listPages = (includeRows = false): PageRecord[] => pages.listPageRecords(this.db, includeRows);
   listBranchIds = (rootId: string): string[] => sync.listPageBranchIds(this.db, rootId);
@@ -163,6 +166,7 @@ export class VaultStore {
   getDatabaseMeta = (id: string): DatabaseRecord | undefined => meta.getDatabaseMetaRecord(this.db, id);
   getDatabase = (id: string, opts?: { limit?: number; offset?: number }) => meta.getDatabaseWithRows(this.db, id, opts);
   countDatabaseRows = (databaseId: string): number => meta.countDatabaseRowsRecord(this.db, databaseId);
+  listDatabaseRowTargets = (databaseId: string) => meta.listDatabaseRowTargetsRecord(this.db, databaseId);
   listSyncedRowPageIdsForDatabase = (databaseId: string): Set<string> =>
     meta.listSyncedRowPageIdsForDatabaseRecord(this.db, databaseId);
   listPageDiscussions = (pageId: string): PageDiscussionRecord[] =>
@@ -170,6 +174,8 @@ export class VaultStore {
   replacePageDiscussions = (pageId: string, discussions: readonly PageDiscussionRecord[]): void =>
     comments.replacePageDiscussionsRecords(this.db, pageId, discussions);
   hasSyncedComments = (pageId: string): boolean => comments.hasSyncedCommentsRecord(this.db, pageId);
+  hasIncompleteCommentSync = (pageId: string): boolean => comments.hasIncompleteCommentSyncRecord(this.db, pageId);
+  markPageCommentsIncomplete = (pageId: string): void => comments.markPageCommentsIncompleteRecord(this.db, pageId);
   markPageCommentsSynced = (pageId: string): void => comments.markPageCommentsSyncedRecord(this.db, pageId);
   countCommentsForPages = (pageIds: readonly string[]): Record<string, { open: number; total: number }> =>
     comments.countCommentsForPagesRecord(this.db, pageIds);
@@ -223,6 +229,11 @@ export class VaultStore {
   listAssetsForPage = (pageId: string): AssetRecord[] => meta.listPageAssets(this.db, pageId);
   listAssetsBySha256 = (sha256: string): AssetRecord[] => meta.listAssetsBySha256Records(this.db, sha256);
   listAllAssets = (status?: 'pending' | 'saved' | 'error'): AssetRecord[] => meta.listAllAssetRecords(this.db, status);
+  listAssetsPageByStatus = (status: 'error' | 'pending', opts?: { offset?: number; limit?: number; q?: string }) =>
+    meta.listAssetsPageByStatus(this.db, status, opts);
+  getPageStatusCounts = () => meta.getPageStatusCounts(this.db);
+  listAssetWindow = (query: Parameters<typeof meta.listAssetWindow>[1]) => meta.listAssetWindow(this.db, query);
+  getLastCompletedScopeRun = () => sync.getLastCompletedScopeRun(this.db);
   getAssetCounts = () => meta.getAssetStatusCounts(this.db);
   listFindingsForPage = (pageId: string): SecretFindingRecord[] => secrets.listPageFindingRecords(this.db, pageId);
   getFinding = (id: string): SecretFindingRecord | undefined => secrets.getFindingRecordById(this.db, id);

@@ -12,6 +12,7 @@ export interface RenderAssetInfo {
   autoSecretReason?: string | null;
   status: string;
   sizeBytes: number | null;
+  lastError?: string | null;
 }
 
 export interface MarkdownLinkStatus {
@@ -47,6 +48,7 @@ export interface RenderBlockInput {
 
 export interface RenderOptions {
   pageTitle?: string;
+  aiView?: boolean;
   currentPageId?: string;
   profile?: string;
   language?: 'en' | 'ru';

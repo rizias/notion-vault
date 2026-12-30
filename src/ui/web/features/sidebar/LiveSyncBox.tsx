@@ -1,6 +1,6 @@
 import { Square } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import type { BackgroundSyncItem, PageSummary, SyncProgress } from '@web/api/schemas.ts';
+import type { BackgroundSyncItem, SyncProgress } from '@web/api/schemas.ts';
 import { Button } from '@web/components/ui/button.tsx';
 import { Card } from '@web/components/ui/card.tsx';
 import { Progress } from '@web/components/ui/progress.tsx';
@@ -9,7 +9,6 @@ import { formatElapsed, formatSyncRateAndEta } from '@web/lib/formatDate.ts';
 interface LiveSyncBoxProps {
   progress: SyncProgress | null;
   backgroundSyncs?: BackgroundSyncItem[];
-  pages: PageSummary[];
   onOpenPage: (id: string) => void;
   onStop: () => Promise<void>;
   onStopBackground?: (profile: string) => Promise<void>;
@@ -17,7 +16,6 @@ interface LiveSyncBoxProps {
 
 function ActiveSyncCard(props: {
   progress: SyncProgress;
-  pages: PageSummary[];
   onOpenPage: (id: string) => void;
   onStop: () => Promise<void>;
 }) {
@@ -25,15 +23,14 @@ function ActiveSyncCard(props: {
   const { progress } = props;
   const total = Math.max(progress.totalQueued, 0);
   const pct = total > 0 ? Math.min(100, Math.round((progress.completed / total) * 100)) : 0;
-  const { remaining, ratePerMin, etaLabel } = formatSyncRateAndEta(
-    progress.completed,
-    total,
-    progress.startedAt,
-    i18n.language,
-  );
+  const etaDone = progress.phaseStartedAt ? (progress.phaseCompleted ?? progress.completed) : progress.completed;
+  const etaStart = progress.phaseStartedAt ?? progress.startedAt;
+  const actualRemaining = Math.max(0, total - progress.completed);
+  const { ratePerMin, etaLabel } = formatSyncRateAndEta(etaDone, etaDone + actualRemaining, etaStart, i18n.language);
+  const remaining = actualRemaining;
   const phaseLabel = progress.phase === 'db_rows' ? t('syncPhaseDbRows') : t('syncPhasePages');
   const syncedCount = progress.synced ?? Math.max(0, progress.completed - progress.skipped - progress.errors);
-  const currentExists = Boolean(progress.currentPageId && props.pages.some((p) => p.id === progress.currentPageId));
+  const currentExists = progress.currentPageExists;
   const label = progress.currentPageTitle || progress.currentPageId || '';
 
   return (
@@ -78,7 +75,8 @@ function ActiveSyncCard(props: {
             </a>
           ) : (
             <span>
-              {label} ({t('newPageBadge')})
+              {label}
+              {currentExists === false && ` (${t('newPageBadge')})`}
             </span>
           )}
         </div>
@@ -90,7 +88,6 @@ function ActiveSyncCard(props: {
 export function LiveSyncBox({
   progress,
   backgroundSyncs = [],
-  pages,
   onOpenPage,
   onStop,
   onStopBackground,
@@ -101,9 +98,7 @@ export function LiveSyncBox({
 
   return (
     <div className="flex flex-col gap-1.5">
-      {hasActive && progress && (
-        <ActiveSyncCard progress={progress} pages={pages} onOpenPage={onOpenPage} onStop={onStop} />
-      )}
+      {hasActive && progress && <ActiveSyncCard progress={progress} onOpenPage={onOpenPage} onStop={onStop} />}
       {backgroundSyncs.length > 0 && (
         <Card id="background-syncs-box" className="mb-2 flex flex-col gap-1.5 p-2 text-[11px]">
           {backgroundSyncs.map((item) => {

@@ -1,5 +1,11 @@
 import { z } from 'zod';
-import { BackgroundSyncItemSchema, PageSummarySchema, SyncProgressSchema } from './schemas.ts';
+import {
+  BackgroundSyncItemSchema,
+  PageSummarySchema,
+  SyncProgressSchema,
+  SyncOverviewSchema,
+  SyncRunItemSchema,
+} from './schemas.ts';
 
 export const UnsyncedUrlTargetSchema = z.object({
   id: z.string(),
@@ -15,32 +21,18 @@ export const SearchPayloadSchema = z.object({
   unsyncedUrlTarget: UnsyncedUrlTargetSchema.nullable().optional(),
 });
 
-export const SyncPageCountsSchema = z.object({
-  total: z.number(),
-  regularPages: z.number().optional(),
-  dbRowPages: z.number().optional(),
-  synced: z.number(),
-  edited: z.number(),
-  diverged: z.number(),
-  inaccessible: z.number().optional(),
-  error: z.number(),
-});
-
-export const SyncAssetErrorSchema = z.object({
-  id: z.string(),
-  pageId: z.string(),
-  pageTitle: z.string(),
-  originalName: z.string().nullable(),
-  lastError: z.string().nullable(),
-});
-
-export const SyncStatusPayloadSchema = z.object({
+export const SyncStatusPayloadSchema = SyncOverviewSchema.partial().extend({
   progress: SyncProgressSchema,
   backgroundSyncs: z.array(BackgroundSyncItemSchema).optional(),
-  assetCounts: z.object({ saved: z.number(), pending: z.number(), error: z.number() }).optional(),
-  assetErrors: z.array(SyncAssetErrorSchema).optional(),
-  pageCounts: SyncPageCountsSchema.optional(),
+  recentRuns: z.array(SyncRunItemSchema).optional(),
+  skippedRun: SyncRunItemSchema.nullable().optional(),
 });
+
+export const RetryAssetsSchema = z.union([
+  z.object({ started: z.literal(true) }),
+  z.object({ attempted: z.number(), saved: z.number(), errors: z.number() }),
+]);
+export const IncludeBranchSchema = z.object({ stillExcluded: z.boolean() });
 
 export const SyncSummarySchema = z.object({
   errors: z.number(),
@@ -161,7 +153,7 @@ export const ProfileRenameResultSchema = z.object({
   updatedBindings: z.array(z.string()),
 });
 
-export const SyncFilterTabSchema = z.enum(['all', 'errors', 'changed', 'excluded']);
+export const SyncFilterTabSchema = z.enum(['all', 'errors', 'changed', 'excluded', 'assets']);
 export type SyncFilterTab = z.infer<typeof SyncFilterTabSchema>;
 
 export const LibraryTabSchema = z.enum(['favorites', 'shared', 'all']);
@@ -178,3 +170,23 @@ export const ExportHtmlFolderResultSchema = z.object({
   mode: HtmlExportModeSchema,
 });
 export type ExportHtmlFolderResult = z.infer<typeof ExportHtmlFolderResultSchema>;
+
+export const SyncMapQuerySchema = z.object({
+  tab: SyncFilterTabSchema.catch('all'),
+  kind: z.enum(['page', 'asset', 'event']).optional().catch(undefined),
+  row: z.enum(['regular', 'card']).optional().catch(undefined),
+  status: z
+    .enum(['synced', 'edited', 'diverged', 'error', 'inaccessible', 'deleted', 'saved', 'pending'])
+    .optional()
+    .catch(undefined),
+  q: z.string().catch(''),
+  page: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(Math.floor(Number.MAX_SAFE_INTEGER / 100))
+    .catch(1),
+  pageSize: z.enum(['25', '50', '100']).catch('50'),
+  view: z.literal('ai').optional().catch(undefined),
+});
+export type SyncMapQuery = z.infer<typeof SyncMapQuerySchema>;

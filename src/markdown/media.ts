@@ -78,6 +78,7 @@ const isGenericAlt = (value: string): boolean =>
 
 export interface RenderImageCardInput {
   asset: RenderAssetInfo | undefined;
+  aiView?: boolean;
   assetId: string;
   plainAlt: string;
   captionHtml: string;
@@ -98,12 +99,26 @@ const buildFigureClasses = (isSecret: boolean, layout: ImageLayoutMeta): string 
   return classes.join(' ');
 };
 
+export function assetUrl(id: string, profile?: string | null, aiView?: boolean, thumb = false): string {
+  const params = new URLSearchParams();
+  if (thumb) params.set('thumb', '1');
+  if (profile) params.set('profile', profile);
+  if (aiView) params.set('view', 'ai');
+  return `/api/assets/${encodeURIComponent(id)}${params.size ? '?' + params.toString() : ''}`;
+}
+
 export const renderImageCardHtml = (input: RenderImageCardInput): string => {
   const { asset, assetId, plainAlt, captionHtml, layout, esc, profile } = input;
-  const baseUrl = `/api/assets/${encodeURIComponent(assetId)}`;
-  const profileParam = profile ? `profile=${encodeURIComponent(profile)}` : '';
-  const fullUrl = profileParam ? `${baseUrl}?${profileParam}` : baseUrl;
-  const thumbUrl = profileParam ? `${baseUrl}?thumb=1&${profileParam}` : `${baseUrl}?thumb=1`;
+  if (asset?.status === 'error' || asset?.status === 'pending') {
+    return (
+      `<figure class="nv-media-card is-${asset.status}" data-asset-id="${esc(assetId)}" ` +
+      `data-asset-status="${asset.status}">` +
+      `<div class="nv-media-toolbar not-prose">${renderAssetControlsSlot(asset, assetId, 'image', esc)}</div>` +
+      `<figcaption class="nv-media-caption">${plainAlt || esc(asset.originalName)}</figcaption></figure>`
+    );
+  }
+  const fullUrl = assetUrl(assetId, profile, input.aiView);
+  const thumbUrl = assetUrl(assetId, profile, input.aiView, true);
   const showCaption = captionHtml.trim() !== '' && !(plainAlt.trim() !== '' && isGenericAlt(plainAlt));
   const caption = showCaption ? `<figcaption class="nv-media-caption">${captionHtml}</figcaption>` : '';
   const cls = buildFigureClasses(asset?.isSecret === true, layout);
@@ -130,8 +145,11 @@ export const renderFileCardPrefix = (
 ): string => {
   const { prefix, iconCls } = fileBadgeMeta(asset);
   const secretCls = asset?.isSecret ? ' is-secret' : '';
+  const status = asset?.status === 'error' || asset?.status === 'pending' ? asset.status : '';
+  const cls = status ? ` is-${status}` : '';
+  const attr = status ? ` data-asset-status="${status}"` : '';
   return (
-    `<span class="nv-file-card${secretCls}" data-asset-id="${esc(assetId)}">` +
+    `<span class="nv-file-card${cls}${secretCls}" data-asset-id="${esc(assetId)}"${attr}>` +
     `<span class="${iconCls}">${prefix}</span>${openTagHtml}`
   );
 };

@@ -12,56 +12,12 @@ export interface ResolvedPageTarget {
 }
 
 export interface NavHistoryOptions {
-  fromHistory?: boolean;
   seedHistory?: boolean;
   preserveHistory?: boolean;
   urlSuffix?: string;
+  aiView?: boolean;
+  cameFromPrivacy?: boolean;
 }
-
-export const isPreservedSearchNav = (opts?: NavHistoryOptions): boolean =>
-  Boolean(opts?.preserveHistory || opts?.seedHistory || opts?.fromHistory || opts?.urlSuffix);
-
-export const pushNavHistory = (
-  pageId: string,
-  setters: { setNavStack: (next: string[]) => void; setNavIndex: (next: number) => void },
-  navStackRef: React.MutableRefObject<string[]>,
-  navIndexRef: React.MutableRefObject<number>,
-  opts?: NavHistoryOptions,
-): void => {
-  if (opts?.preserveHistory) return;
-  const targetPath = `/page/${encodeURIComponent(pageId)}`;
-  if (opts?.seedHistory) {
-    navStackRef.current = [pageId];
-    navIndexRef.current = 0;
-    setters.setNavStack([pageId]);
-    setters.setNavIndex(0);
-    const seedUrl = `${targetPath}${opts.urlSuffix ?? `${window.location.search}${window.location.hash}`}`;
-    if (`${window.location.pathname}${window.location.search}${window.location.hash}` !== seedUrl) {
-      window.history.replaceState({}, '', seedUrl);
-    }
-    window.dispatchEvent(new Event('nvault:urlchange'));
-    return;
-  }
-  if (!opts?.fromHistory) {
-    const trimmed = navStackRef.current.slice(0, navIndexRef.current + 1);
-    const nextStack = trimmed[trimmed.length - 1] === pageId ? trimmed : [...trimmed, pageId];
-    const nextIdx = nextStack.length - 1;
-    navStackRef.current = nextStack;
-    navIndexRef.current = nextIdx;
-    setters.setNavStack(nextStack);
-    setters.setNavIndex(nextIdx);
-    const nextUrl = `${targetPath}${opts?.urlSuffix ?? ''}`;
-    if (`${window.location.pathname}${window.location.search}${window.location.hash}` !== nextUrl) {
-      window.history.pushState({}, '', nextUrl);
-    }
-    window.dispatchEvent(new Event('nvault:urlchange'));
-    return;
-  }
-  if (window.location.pathname !== targetPath) {
-    window.history.replaceState({}, '', `${targetPath}${window.location.search}${window.location.hash}`);
-  }
-  window.dispatchEvent(new Event('nvault:urlchange'));
-};
 
 export const buildTargetUrlSuffix = (target?: Pick<ResolvedPageTarget, 'viewId' | 'blockId'>): string => {
   const query = target?.viewId ? `?v=${encodeURIComponent(target.viewId)}` : '';
@@ -100,38 +56,34 @@ export const switchProfileForTarget = async (
     body: JSON.stringify({ name: targetProfile }),
   });
   setActiveApiProfile(null);
-  queryClient.clear();
   return true;
 };
 
 export const useOpenResolvedTarget = (params: {
-  loadStateAndTree: () => Promise<unknown>;
-  openPage: (
-    pageId: string,
-    opts?: { seedHistory?: boolean; aiView?: boolean; urlSuffix?: string },
-  ) => Promise<boolean>;
+  resetAfterProfileSwitch: () => Promise<void>;
+  openPage: (pageId: string, opts?: NavHistoryOptions) => Promise<boolean>;
   showError: (err: unknown) => void;
-  profileGenRef: React.MutableRefObject<number>;
-  navGenRef: React.MutableRefObject<number>;
   aiViewRef: React.MutableRefObject<boolean>;
 }) => {
-  const { loadStateAndTree, openPage, showError, profileGenRef, navGenRef, aiViewRef } = params;
+  const { resetAfterProfileSwitch, openPage, showError, aiViewRef } = params;
   return useCallback(
     async (target: ResolvedPageTarget, opts?: { seedHistory?: boolean }): Promise<boolean> => {
       try {
+        const aiView = aiViewRef.current;
         const switched = await switchProfileForTarget(target.profile, getActiveApiProfile());
-        if (switched) {
-          profileGenRef.current += 1;
-          navGenRef.current += 1;
-          await loadStateAndTree();
-        }
+        if (switched) await resetAfterProfileSwitch();
+        if (target.profile && target.profile.toLowerCase() !== getActiveApiProfile()?.toLowerCase()) return false;
         const urlSuffix = buildTargetUrlSuffix(target);
-        return await openPage(target.id, { seedHistory: opts?.seedHistory, aiView: aiViewRef.current, urlSuffix });
+        return await openPage(target.id, {
+          seedHistory: switched || opts?.seedHistory,
+          aiView,
+          urlSuffix,
+        });
       } catch (err) {
         showError(err);
         return false;
       }
     },
-    [loadStateAndTree, openPage, showError, profileGenRef, navGenRef, aiViewRef],
+    [resetAfterProfileSwitch, openPage, showError, aiViewRef],
   );
 };

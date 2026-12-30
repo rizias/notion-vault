@@ -9,7 +9,7 @@ import { runSync } from '../sync/engine.js';
 import { launchExternalUrl } from './appBrowser.js';
 import { sendApiError } from './apiErrors.js';
 import { handleAuthRoutes } from './authRoutes.js';
-import { getAppVersion, isBackendBuildNewer } from './buildVersionCheck.js';
+import { getAppVersion } from './buildVersionCheck.js';
 import { appendUiErrorLog, ClientErrorPayloadSchema, readUiErrorLog, resolveUiErrorLogPath } from './errorLog.js';
 import { isCrossOriginRequest, readBody, type RouteContext, sendJson, summarizePage } from './httpUtils.js';
 import { handlePagesRoute } from './pageRoutes.js';
@@ -20,6 +20,7 @@ import { handleAssetRoute, handleDatabaseRoute, handleScopeRoute } from './resou
 import type { RouteRequest } from './routeRequest.js';
 import { handleSecretRoutes, sanitizeFindingForClient } from './secretRoutes.js';
 import { SyncConflictError } from './syncCoordinator.js';
+import { readSyncOverview, projectProgress } from './syncOverview.js';
 import { handleSyncRoutes } from './syncRoutes.js';
 import { searchWithOfflineUrlResolution } from './urlSearch.js';
 import { handleUserRoutes } from './userRoutes.js';
@@ -29,9 +30,8 @@ export { sendJson };
 const hasServerCreds = (s: RouteContext['config']['servers'][number]): boolean =>
   s.credentials.tokenV2.set || s.credentials.cookie.set || s.credentials.apiToken.set;
 
-const handleStateRoute = (ctx: RouteContext, res: http.ServerResponse): void => {
-  const allPages = ctx.vault.listPageSummaries(true);
-  const pages = allPages.filter((p) => !p.isDatabaseRow);
+const handleStateRoute = (ctx: RouteContext, res: http.ServerResponse, aiView: boolean): void => {
+  const { progress, pageCounts, assetCounts, tabCounts, skippedMetric, favorites } = readSyncOverview(ctx, aiView);
   const globalFps = new Set(ctx.vault.listSecretRules().map((r) => r.fingerprint));
   const pendingFindings = ctx.vault.listPendingFindings().map((f) => sanitizeFindingForClient(f, globalFps));
   const pendingNamesakes = collectAllNamesakeWarnings(ctx, ctx.vault.listUsers()).length;
@@ -43,20 +43,31 @@ const handleStateRoute = (ctx: RouteContext, res: http.ServerResponse): void => 
     autoSyncMinutes: ctx.autoSyncMinutes,
     nextAutoSyncAt: ctx.getNextAutoSyncAt(),
     assetMaxBytes: ctx.config.limits.assetMaxBytes.value,
-    updateAvailable: isBackendBuildNewer(),
+    updateStatus: ctx.getUpdateStatus(),
     scopes: ctx.vault.listScopes(),
+    pageCounts,
+    assetCounts,
+    tabCounts,
+    skippedMetric,
     counts: {
-      total: pages.length,
-      dbRowPages: allPages.length - pages.length,
-      favorites: pages.filter((p) => p.isFavorite).length,
-      edited: pages.filter((p) => p.syncStatus === 'edited').length,
-      diverged: pages.filter((p) => p.syncStatus === 'diverged').length,
-      errors: pages.filter((p) => p.syncStatus === 'error').length,
-      inaccessible: pages.filter((p) => p.syncStatus === 'inaccessible').length,
+      total: pageCounts.total,
+      regularPages: pageCounts.regularPages,
+      dbRowPages: pageCounts.dbRowPages,
+      favorites,
+      synced: pageCounts.synced,
+      edited: pageCounts.edited,
+      diverged: pageCounts.diverged,
+      errors: pageCounts.error,
+      inaccessible: pageCounts.inaccessible,
+      deleted: pageCounts.deleted,
+      assetErrors: assetCounts.error,
       findings: pendingFindings.length + pendingNamesakes,
     },
-    progress: ctx.progress.getSnapshot(),
-    backgroundSyncs: ctx.listBackgroundSyncs(),
+    progress,
+    backgroundSyncs: ctx.listBackgroundSyncs().map((entry) => ({
+      ...entry,
+      progress: projectProgress(entry.progress, aiView),
+    })),
     pendingFindings,
     authConfigured: ctx.config.servers.some(hasServerCreds),
     servers: ctx.config.servers.map((s) => ({
@@ -81,7 +92,8 @@ const handleSimpleGet = (ctx: RouteContext, url: URL, res: http.ServerResponse):
     return true;
   }
   if (url.pathname === '/api/state') {
-    handleStateRoute(ctx, res);
+    if (url.searchParams.get('updates') === '1') sendJson(res, 200, { updateStatus: ctx.getUpdateStatus() });
+    else handleStateRoute(ctx, res, url.searchParams.get('view') === 'ai');
     return true;
   }
   if (url.pathname === '/api/tree') {

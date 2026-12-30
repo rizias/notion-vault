@@ -5,6 +5,7 @@ import {
   detectPageNamesakeWarningsFromData,
   type NamesakeWarning,
 } from '../secrets/personRedaction.js';
+import { groupByPageId } from '../secrets/redactionMetadata.js';
 import { readNum, readOptStr, readStr } from '../storage/rowParsers.js';
 import { hasStorageTable } from '../storage/vaultPrivacy.js';
 import type { NamesakeDecisionRecord, PageUserOverrideRecord, UserRecord } from '../storage/vaultTypes.js';
@@ -44,16 +45,6 @@ const getCacheEntry = (db: DatabaseSync): CachedPrivacyState => {
   const fresh: CachedPrivacyState = { stamp };
   cacheByDb.set(db, fresh);
   return fresh;
-};
-
-const groupByPageId = <T extends { pageId: string }>(items: readonly T[]): Map<string, T[]> => {
-  const grouped = new Map<string, T[]>();
-  for (const item of items) {
-    const list = grouped.get(item.pageId);
-    if (list) list.push(item);
-    else grouped.set(item.pageId, [item]);
-  }
-  return grouped;
 };
 
 const buildUserMatchers = (users: readonly UserRecord[]) =>

@@ -292,3 +292,47 @@ describe('src/markdown unified pipeline', () => {
     expect(projectVisibleMarkdown('{{color:light_gray_background|NOTE}}').text).toBe('NOTE');
   });
 });
+
+describe('attachment availability in page markdown', () => {
+  const attachment = (status: string) => ({
+    assetsById: {
+      sample: {
+        id: 'sample',
+        originalName: 'doc.pdf',
+        mime: 'application/pdf',
+        status,
+        sizeBytes: 120,
+        isSecret: false,
+      },
+    },
+  });
+
+  it.each(['error', 'pending'])('renders %s image controls without requesting a thumbnail', (status) => {
+    const { html } = renderPageMarkdown('![Caption](nvault-asset://sample)', attachment(status));
+    expect(html).toContain(`<figure class="nv-media-card is-${status}" data-asset-id="sample"`);
+    expect(html).toContain(`data-asset-status="${status}"`);
+    expect(html).toContain('nv-slot-asset-controls');
+    expect(html).not.toContain('<img');
+    expect(html).not.toContain('thumb=1');
+  });
+
+  it.each(['error', 'pending'])('keeps %s file markup balanced without a download', (status) => {
+    const { html } = renderPageMarkdown('[File](nvault-asset://sample)', attachment(status));
+    expect(html).toContain(`class="nv-file-card is-${status}"`);
+    expect(html).toContain(`data-asset-status="${status}"`);
+    expect(html).toContain('nv-file-link is-unavailable');
+    expect(html).toContain('nv-slot-asset-controls');
+    expect(html).not.toMatch(/href=|target=|\/api\/assets/);
+    expect(html.match(/<a\b/g)).toHaveLength(1);
+    expect(html.match(/<\/a>/g)).toHaveLength(1);
+    expect(html.match(/<span\b/g)?.length).toBe(html.match(/<\/span>/g)?.length);
+  });
+
+  it('keeps saved thumbnails lazy and preserves layout, caption and full image source', () => {
+    const { html } = renderPageMarkdown('![Caption](nvault-asset://sample?width=240)', attachment('saved'));
+    expect(html).toContain('class="nv-media-card nv-media-sized" data-asset-id="sample" style="width:240px"');
+    expect(html).toContain('<img src="/api/assets/sample?thumb=1" alt="Caption" loading="lazy"');
+    expect(html).toContain('data-full-src="/api/assets/sample"');
+    expect(html).toContain('<figcaption class="nv-media-caption">Caption</figcaption>');
+  });
+});

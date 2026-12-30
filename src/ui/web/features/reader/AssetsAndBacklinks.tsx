@@ -6,8 +6,10 @@ import type { AssetItem } from '@web/api/schemas.ts';
 import { Badge } from '@web/components/ui/badge.tsx';
 import { Button } from '@web/components/ui/button.tsx';
 import { Separator } from '@web/components/ui/separator.tsx';
+import { AssetStatusChip, assetUrl } from './PageContentSlots.tsx';
 
 interface AssetsAndBacklinksProps {
+  aiView: boolean;
   orphanAssets: AssetItem[];
   backlinks: { id: string; title: string }[];
   onOpenPage: (id: string) => void;
@@ -46,10 +48,15 @@ function BacklinksSection({
   );
 }
 
-export function AssetsAndBacklinks({ orphanAssets, backlinks, onOpenPage, onRefreshPage }: AssetsAndBacklinksProps) {
+export function AssetsAndBacklinks({
+  aiView,
+  orphanAssets,
+  backlinks,
+  onOpenPage,
+  onRefreshPage,
+}: AssetsAndBacklinksProps) {
   const { t } = useTranslation();
   const profile = getActiveApiProfile();
-  const profileSuffix = profile ? `?profile=${encodeURIComponent(profile)}` : '';
   if (orphanAssets.length === 0 && backlinks.length === 0) return null;
 
   const toggleAssetSecret = async (asset: AssetItem) => {
@@ -72,35 +79,43 @@ export function AssetsAndBacklinks({ orphanAssets, backlinks, onOpenPage, onRefr
           <Separator className="mb-4" />
           <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-[var(--fg-faint)]">{t('assets')}</h3>
           <div className="flex flex-col gap-1.5">
-            {orphanAssets.map((a) => (
-              <div
-                key={a.id}
-                className={
-                  'flex flex-wrap items-center justify-between gap-2 rounded-md border ' +
-                  'border-[var(--border)] px-3 py-1.5 text-xs'
-                }
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="truncate font-medium">{a.originalName || a.id}</span>
-                  {a.isSecret && <Badge variant="destructive">{t('blockHiddenChip')}</Badge>}
+            {orphanAssets.map((a) =>
+              aiView && a.isSecret ? (
+                <div key={a.id}>
+                  <AssetStatusChip asset={a} aiView />
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <Button size="sm" variant="ghost" asChild>
-                    <a
-                      href={`/api/assets/${encodeURIComponent(a.id)}${profileSuffix}`}
-                      download={a.originalName || a.id}
-                    >
-                      <Download className="h-3 w-3" />
-                      {t('download')}
-                    </a>
-                  </Button>
-                  <Button size="sm" onClick={() => void toggleAssetSecret(a)}>
-                    {a.isSecret ? <Eye className="h-3 w-3" /> : <BotOff className="h-3 w-3" />}
-                    {a.isSecret ? t('showToAgent') : t('hideFromAgent')}
-                  </Button>
+              ) : (
+                <div
+                  key={a.id}
+                  data-asset-id={a.id}
+                  data-orphan-asset={a.id}
+                  className={
+                    'flex flex-wrap items-center justify-between gap-2 rounded-md border ' +
+                    'border-[var(--border)] px-3 py-1.5 text-xs'
+                  }
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="truncate font-medium">{a.originalName || a.id}</span>
+                    {a.isSecret && <Badge variant="destructive">{t('blockHiddenChip')}</Badge>}
+                  </div>
+                  <AssetStatusChip asset={a} aiView={aiView} />
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {a.status === 'saved' && (
+                      <Button size="sm" variant="ghost" asChild>
+                        <a href={assetUrl(a.id, profile, aiView)} download={a.originalName || a.id}>
+                          <Download className="h-3 w-3" />
+                          {t('download')}
+                        </a>
+                      </Button>
+                    )}
+                    <Button size="sm" onClick={() => void toggleAssetSecret(a)}>
+                      {a.isSecret ? <Eye className="h-3 w-3" /> : <BotOff className="h-3 w-3" />}
+                      {a.isSecret ? t('showToAgent') : t('hideFromAgent')}
+                    </Button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              ),
+            )}
           </div>
         </section>
       )}

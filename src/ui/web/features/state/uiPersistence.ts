@@ -1,94 +1,83 @@
 import { z } from 'zod';
+import type { PrivacyViewState } from '../privacy/PrivacyView.tsx';
+import {
+  NavigationEntrySchema,
+  type AppRoute,
+  formatAppRoute,
+  type NavigationEntry,
+  parseAppRoute,
+} from './appRoute.ts';
 
-export type PersistedView = 'page' | 'library' | 'sync-map' | 'privacy';
-export type PersistedPrivacyTab = 'findings' | 'people' | 'pages' | 'tables' | 'history';
+const privacyPage = {
+  q: z.string(),
+  page: z.int().positive(),
+  pageSize: z.literal([25, 50, 100]),
+};
+const PrivacyStateSchema = z.strictObject({
+  tab: NavigationEntrySchema.shape.privacyTab.unwrap(),
+  findings: z.strictObject({
+    ...privacyPage,
+    type: z.enum(['all', 'kv', 'uri', 'namesake', 'other']),
+    status: z.enum(['pending', 'confirmed', 'allowed', 'all']),
+    groupDuplicates: z.boolean(),
+  }),
+  people: z.strictObject({ ...privacyPage, filter: z.enum(['all', 'hidden', 'mentioned']) }),
+});
 
-const LAST_VIEW_KEY = 'nv-last-view';
-const LAST_PAGE_SEARCH_KEY = 'nv-last-page-search';
-const PRIVACY_TAB_KEY = 'nv-privacy-tab';
+export function loadPrivacyState(key: string): PrivacyViewState | null {
+  try {
+    const raw = sessionStorage.getItem('nv-privacy:' + key);
+    if (!raw) return null;
+    const value: unknown = JSON.parse(raw);
+    return PrivacyStateSchema.safeParse(value).data ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function savePrivacyState(key: string, value: PrivacyViewState): void {
+  try {
+    sessionStorage.setItem('nv-privacy:' + key, JSON.stringify(PrivacyStateSchema.parse(value)));
+  } catch {
+    return;
+  }
+}
+
 const SCROLL_PREFIX = 'nv-scroll:';
 const PAGE_WIDE_PREFIX = 'nv-page-wide:';
 const DB_COL_SIZING_PREFIX = 'nv-db-col-sizing:';
 const DB_WRAP_PREFIX = 'nv-db-wrap:';
 const ColumnSizingSchema = z.record(z.string(), z.number().finite().positive());
 
-export const loadSavedView = (): PersistedView | null => {
+export function loadSavedRoute(profile: string): AppRoute | null {
   try {
-    const raw = localStorage.getItem(LAST_VIEW_KEY);
-    if (raw === 'page' || raw === 'library' || raw === 'sync-map' || raw === 'privacy') return raw;
-    return null;
+    const raw = localStorage.getItem('nv-last-route:' + profile);
+    if (!raw) return null;
+    const url = new URL(raw, window.location.origin);
+    return url.origin === window.location.origin ? parseAppRoute(url) : null;
   } catch {
     return null;
   }
-};
+}
 
-export const saveLastView = (view: PersistedView): void => {
+export function saveLastRoute(entry: NavigationEntry) {
   try {
-    localStorage.setItem(LAST_VIEW_KEY, view);
+    localStorage.setItem('nv-last-route:' + entry.profile, formatAppRoute(entry.route));
+    if (entry.privacyTab) localStorage.setItem('nv-privacy-tab:' + entry.profile, entry.privacyTab);
   } catch {
     return;
   }
-};
+}
 
-export const loadSavedPageSearch = (): string => {
+export function loadSavedPrivacyTab(profile: string): NonNullable<NavigationEntry['privacyTab']> {
   try {
-    const raw = localStorage.getItem(LAST_PAGE_SEARCH_KEY) ?? '';
-    return raw.startsWith('?') ? raw : '';
-  } catch {
-    return '';
-  }
-};
-
-export const saveLastPageSearch = (search: string): void => {
-  try {
-    if (search && search.startsWith('?')) localStorage.setItem(LAST_PAGE_SEARCH_KEY, search);
-    else localStorage.removeItem(LAST_PAGE_SEARCH_KEY);
-  } catch {
-    return;
-  }
-};
-
-export const loadSavedPrivacyTab = (): PersistedPrivacyTab => {
-  try {
-    const raw = localStorage.getItem(PRIVACY_TAB_KEY);
+    const raw = localStorage.getItem('nv-privacy-tab:' + profile);
     if (raw === 'people' || raw === 'pages' || raw === 'tables' || raw === 'history') return raw;
     return 'findings';
   } catch {
     return 'findings';
   }
-};
-
-export const savePrivacyTab = (tab: PersistedPrivacyTab): void => {
-  try {
-    localStorage.setItem(PRIVACY_TAB_KEY, tab);
-  } catch {
-    return;
-  }
-};
-
-export const persistPageSelection = (pageId: string, preserveSearch: boolean): void => {
-  try {
-    localStorage.setItem('nv-last-page-id', pageId);
-    saveLastView('page');
-    saveLastPageSearch(preserveSearch ? window.location.search : '');
-  } catch {
-    return;
-  }
-};
-
-export const restoreSavedPageSearch = (pageId: string): void => {
-  const savedSearch = loadSavedPageSearch();
-  if (savedSearch) window.history.replaceState({}, '', `/page/${encodeURIComponent(pageId)}${savedSearch}`);
-};
-
-export const clearPersistedNav = (): void => {
-  try {
-    localStorage.removeItem(LAST_VIEW_KEY);
-    localStorage.removeItem(LAST_PAGE_SEARCH_KEY);
-  } catch {
-    return;
-  }
-};
+}
 
 export const loadPageScrollTop = (pageId: string): number => {
   try {

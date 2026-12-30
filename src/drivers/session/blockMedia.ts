@@ -150,7 +150,7 @@ export const renderDatabaseBlock = (block: NotionBlockRecord, ctx: BlockRenderCo
     return;
   }
   const collection = ctx.map.collection[collectionId];
-  const title = extractPlainText(collection?.name) || extractPlainText(block.properties?.title) || collectionId;
+  const title = extractPlainText(collection?.name) || extractPlainText(block.properties?.title) || '';
   const viewIds = (block.view_ids ?? []).map((id) => normalizeNotionId(id) ?? id);
   const schema = buildCollectionSchema(collection?.schema ?? {});
   const views = parseCollectionViewsForBlock(block, ctx.map, schema);

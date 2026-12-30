@@ -35,7 +35,7 @@ interface PageReaderProps {
   aiView: boolean;
   hintForceOpen: boolean;
   onHintOpenedConsumed: () => void;
-  onOpenPage: (id: string) => Promise<unknown>;
+  onOpenPage: (id: string, hash?: string) => Promise<unknown>;
   onRefreshPage: (id: string) => Promise<unknown>;
   onRefreshState: () => Promise<unknown>;
 }
@@ -325,11 +325,13 @@ function PageArticleBody(props: {
   onDemandLoading: boolean;
   hintOpen: boolean;
   onHintOpenChange: (next: boolean) => void;
-  onOpenPage: (id: string) => Promise<unknown>;
+  onOpenPage: (id: string, hash?: string) => Promise<unknown>;
   onRefreshPage: (id: string) => Promise<unknown>;
   onRefreshState: () => Promise<unknown>;
 }) {
   const { page, html, breadcrumbs, backlinks, pageUsers = [], namesakeWarnings = [], orphanAssets } = props.detail;
+  const { assets } = props.detail;
+  const assetsById = useMemo(() => new Map(assets.map((a) => [a.id, a])), [assets]);
   const disc = useMemo(
     () => partitionPageDiscussions(props.detail.discussions, page.id),
     [props.detail.discussions, page.id],
@@ -371,6 +373,7 @@ function PageArticleBody(props: {
         <PageContent
           pageId={page.id}
           html={html}
+          assetsById={assetsById}
           aiView={props.aiView}
           refreshKey={page.syncedAt ?? props.detail.revisionStamp ?? ''}
           isFullPageDb={isFullPageDb}
@@ -384,6 +387,7 @@ function PageArticleBody(props: {
         />
       )}
       <AssetsAndBacklinks
+        aiView={props.aiView}
         orphanAssets={orphanAssets}
         backlinks={backlinks}
         onOpenPage={(id) => void props.onOpenPage(id)}

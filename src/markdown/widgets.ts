@@ -16,6 +16,7 @@ export interface RenderEnv extends Env {
   toc: TocHeading[];
   usedAnchors: Set<string>;
   currentPageId?: string;
+  aiView?: boolean;
   profile?: string;
   labels: RenderLabels;
   linkStatuses?: Record<string, MarkdownLinkStatus>;
@@ -201,6 +202,7 @@ export const registerSecretAndMediaRenderers = (md: MarkdownItInstance): void =>
         layout,
         esc,
         profile: env.profile,
+        aiView: env.aiView,
       });
     }
     return defaultImage ? defaultImage(...args) : self.renderToken(tokens, idx, options);

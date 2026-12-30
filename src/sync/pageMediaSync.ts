@@ -8,12 +8,14 @@ import {
 import type { ResolvedConfig } from '../config/loader.js';
 import { needsNotionSigning } from '../drivers/session/assetUrls.js';
 import type { NotionDriver } from '../drivers/types.js';
+import { createControlledFetch, getSharedDownloadLimiter, sanitizeDiagnosticError } from './download.js';
 
 export interface SyncPageMediaInput {
   pageId: string;
   origin: string;
   cover: string | null;
   icon: string | null;
+  serverName?: string;
   signal?: AbortSignal;
   details?: string[];
   fetchImpl?: typeof fetch;
@@ -42,6 +44,11 @@ const syncSingleMedia = async (
   if (!sourceUrl) return;
   const cacheKey = pageMediaCacheKey(rawSource, input.origin, input.pageId);
   if (findCachedPageMedia(config.paths, kind, cacheKey)) return;
+  const controlledFetch = createControlledFetch({
+    limiter: getSharedDownloadLimiter(config, input.serverName),
+    timeoutMs: config.limits.requestTimeoutMs.value,
+    fetchImpl: input.fetchImpl,
+  });
   try {
     const target = await resolveSignedMediaTarget(driver, input, sourceUrl, cacheKey);
     if (!target) return;
@@ -53,13 +60,17 @@ const syncSingleMedia = async (
       cacheKey,
       maxBytes: Math.min(config.limits.assetMaxBytes.value, 52_428_800),
       timeoutMs: config.limits.requestTimeoutMs.value,
+      applyTimeout: false,
       signal: input.signal,
-      fetchImpl: input.fetchImpl,
+      fetchImpl: controlledFetch,
     });
-    if (!res.path && res.message) input.details?.push(`${input.pageId} ${kind}: ${res.message}`);
+    if (!res.path && res.message) {
+      input.details?.push(`${input.pageId} ${kind}: ${sanitizeDiagnosticError(res.message)}`);
+    }
   } catch (error) {
     if (input.signal?.aborted) return;
-    input.details?.push(`${input.pageId} ${kind}: ${error instanceof Error ? error.message : String(error)}`);
+    const message = sanitizeDiagnosticError(error instanceof Error ? error.message : String(error));
+    input.details?.push(`${input.pageId} ${kind}: ${message}`);
   }
 };
 

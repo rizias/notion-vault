@@ -64,28 +64,39 @@ export function replacePageDiscussionsRecords(
         );
       });
     });
-    if (hasStorageTable(db, 'page_comment_sync')) {
-      db.prepare(
-        `INSERT INTO page_comment_sync (page_id, synced_at)
-         VALUES (?, ?)
-         ON CONFLICT(page_id) DO UPDATE SET synced_at = excluded.synced_at`,
-      ).run(pageId, new Date().toISOString());
-    }
+    markPageCommentsSyncedRecord(db, pageId);
   });
 }
 
 export function hasSyncedCommentsRecord(db: DatabaseSync, pageId: string): boolean {
   if (!hasStorageTable(db, 'page_comment_sync')) return false;
-  return Boolean(db.prepare('SELECT 1 FROM page_comment_sync WHERE page_id = ?').get(pageId));
+  return Boolean(
+    db.prepare("SELECT 1 FROM page_comment_sync WHERE page_id = ? AND synced_at != 'incomplete'").get(pageId),
+  );
 }
 
-export function markPageCommentsSyncedRecord(db: DatabaseSync, pageId: string): void {
+export function hasIncompleteCommentSyncRecord(db: DatabaseSync, pageId: string): boolean {
+  if (!hasStorageTable(db, 'page_comment_sync')) return false;
+  return Boolean(
+    db.prepare("SELECT 1 FROM page_comment_sync WHERE page_id = ? AND synced_at = 'incomplete'").get(pageId),
+  );
+}
+
+function setCommentSync(db: DatabaseSync, pageId: string, syncedAt: string): void {
   if (!hasStorageTable(db, 'page_comment_sync')) return;
   db.prepare(
     `INSERT INTO page_comment_sync (page_id, synced_at)
      VALUES (?, ?)
      ON CONFLICT(page_id) DO UPDATE SET synced_at = excluded.synced_at`,
-  ).run(pageId, new Date().toISOString());
+  ).run(pageId, syncedAt);
+}
+
+export function markPageCommentsSyncedRecord(db: DatabaseSync, pageId: string): void {
+  setCommentSync(db, pageId, new Date().toISOString());
+}
+
+export function markPageCommentsIncompleteRecord(db: DatabaseSync, pageId: string): void {
+  setCommentSync(db, pageId, 'incomplete');
 }
 
 export function listPagesMissingCommentSyncRecords(
@@ -107,7 +118,8 @@ export function listPagesMissingCommentSyncRecords(
   const sql =
     `SELECT p.id, p.is_database_row FROM pages p
      LEFT JOIN page_comment_sync s ON s.page_id = p.id
-     WHERE s.page_id IS NULL AND p.sync_status IN ('synced', 'edited', 'diverged') ${filters.join(' ')}
+     WHERE (s.page_id IS NULL OR s.synced_at = 'incomplete')
+       AND p.sync_status IN ('synced', 'edited', 'diverged') ${filters.join(' ')}
      ORDER BY p.is_favorite DESC, p.is_database_row ASC, COALESCE(p.remote_edited_at, '') DESC` +
     (limitVal !== null ? ' LIMIT ?' : '');
   const rows = limitVal !== null ? db.prepare(sql).all(limitVal) : db.prepare(sql).all();

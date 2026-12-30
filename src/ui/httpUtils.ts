@@ -1,6 +1,7 @@
 import type http from 'node:http';
 import { z } from 'zod';
 import type { RenameProfileResult, ResolvedConfig } from '../config/loader.js';
+import type { UpdateStatus } from '../config/updateNotifier.js';
 import type { NotionDriver } from '../drivers/types.js';
 import type { Language } from '../i18n/index.js';
 import { formatHostForUrl } from '../config/schema.js';
@@ -61,6 +62,7 @@ export interface RouteContext {
   serverStartedMs: number;
   autoSyncMinutes: number;
   getNextAutoSyncAt(): string | null;
+  getUpdateStatus(): UpdateStatus;
   getPort(): number;
   getLanguage(): Language;
   setLanguage(lang: Language): void;

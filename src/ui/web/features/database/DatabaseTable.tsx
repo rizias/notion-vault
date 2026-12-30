@@ -1,5 +1,21 @@
-import { type ColumnDef, type ColumnSizingState, flexRender, useTable } from '@tanstack/react-table';
-import { ArrowUpDown, BotOff, Eye } from 'lucide-react';
+import { type Column, type ColumnDef, type ColumnSizingState, flexRender, useTable } from '@tanstack/react-table';
+import {
+  AlignLeft,
+  ArrowUpDown,
+  ArrowUpRight,
+  BotOff,
+  Calendar,
+  CheckSquare,
+  CircleChevronDown,
+  CircleDot,
+  Eye,
+  FileText,
+  Hash,
+  Link2,
+  List,
+  type LucideIcon,
+  User,
+} from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
@@ -23,6 +39,7 @@ import {
   saveDbColumnSizing,
   saveDbWrapOverride,
 } from '../state/uiPersistence.ts';
+import { MAX_COL_WIDTH, MIN_COL_WIDTH, resolveColumnWidth } from './columnSizing.ts';
 import { DbCellValue } from './DatabaseCells.tsx';
 import { TablePager, TableToolbar } from './DatabaseTableControls.tsx';
 import { RowCommentBadge } from './RowCommentBadge.tsx';
@@ -44,30 +61,46 @@ interface DatabaseTableProps {
   onRefreshPage?: () => Promise<unknown>;
 }
 
-const DEFAULT_COL_WIDTH_BY_TYPE: Record<string, number> = {
-  title: 260,
-  checkbox: 108,
-  number: 110,
-  date: 140,
-  select: 150,
-  status: 150,
-  multi_select: 180,
-  person: 200,
-  people: 200,
-  url: 220,
-};
+const propertyIcons = new Map<string, LucideIcon>([
+  ['title', FileText],
+  ['select', CircleChevronDown],
+  ['status', CircleDot],
+  ['multi_select', List],
+  ['number', Hash],
+  ['date', Calendar],
+  ['checkbox', CheckSquare],
+  ['person', User],
+  ['people', User],
+  ['url', Link2],
+  ['relation', ArrowUpRight],
+]);
 
-const MIN_COL_WIDTH = 80;
-const MAX_COL_WIDTH = 1200;
-
-const resolveColumnWidth = (spec: ResolvedColumnSpec, schema: DatabasePayload['database']['schema']): number => {
-  const type = spec.isTitle ? 'title' : (schema[spec.key]?.type ?? 'text');
-  const minW = type === 'checkbox' ? 108 : MIN_COL_WIDTH;
-  if (typeof spec.width === 'number' && Number.isFinite(spec.width) && spec.width > 0) {
-    return Math.max(minW, Math.min(MAX_COL_WIDTH, Math.round(spec.width)));
-  }
-  return DEFAULT_COL_WIDTH_BY_TYPE[type] ?? 220;
-};
+function ColumnSortButton({
+  column,
+  label,
+  type,
+}: {
+  column: Column<typeof dataTableFeatures, DbRow>;
+  label: string;
+  type: string;
+}) {
+  const Icon = propertyIcons.get(type) ?? AlignLeft;
+  return (
+    <Button
+      variant="ghost"
+      size="xs"
+      className="-ml-1 min-w-0 max-w-full justify-start gap-0.5 pl-1 pr-0"
+      title={label}
+      onClick={column.getToggleSortingHandler()}
+    >
+      <Icon className="h-3 w-3 shrink-0 opacity-50" />
+      <span className="truncate">{label}</span>
+      <ArrowUpDown
+        className={column.getIsSorted() ? 'shrink-0 opacity-70' : 'shrink-0 opacity-0 group-hover/th:opacity-60'}
+      />
+    </Button>
+  );
+}
 
 const cellStr = (getValue: () => unknown): string => {
   const val = getValue();
@@ -76,6 +109,7 @@ const cellStr = (getValue: () => unknown): string => {
 
 const makeTitleColumn = (
   database: DatabasePayload['database'],
+  rows: readonly DbRow[],
   spec: ResolvedColumnSpec,
   opts: {
     t: (k: string) => string;
@@ -90,16 +124,11 @@ const makeTitleColumn = (
   );
   return {
     id: 'title',
-    size: resolveColumnWidth(spec, database.schema),
+    size: resolveColumnWidth(spec, database.schema, rows),
     minSize: MIN_COL_WIDTH,
     maxSize: MAX_COL_WIDTH,
     accessorFn: (row) => row.title,
-    header: ({ column }) => (
-      <Button variant="ghost" size="sm" className="-ml-2 px-2" onClick={column.getToggleSortingHandler()}>
-        {titleLabel}
-        <ArrowUpDown className="opacity-50" />
-      </Button>
-    ),
+    header: ({ column }) => <ColumnSortButton column={column} label={titleLabel} type="title" />,
     cell: ({ row }) => (
       <div className="flex min-w-0 items-center gap-1.5">
         {row.original.pageId ? (
@@ -127,6 +156,7 @@ const makeTitleColumn = (
 
 const buildDbColumns = (
   database: DatabasePayload['database'],
+  rows: readonly DbRow[],
   colSpecs: readonly ResolvedColumnSpec[],
   secretSet: ReadonlySet<string>,
   opts: {
@@ -141,38 +171,34 @@ const buildDbColumns = (
   },
 ): ColumnDef<typeof dataTableFeatures, DbRow>[] =>
   colSpecs.map((spec) => {
-    if (spec.isTitle) return makeTitleColumn(database, spec, opts);
+    if (spec.isTitle) return makeTitleColumn(database, rows, spec, opts);
     const colName = spec.key;
+    const property = database.schema[colName];
+    const secret = secretSet.has(colName);
     return {
       id: `prop:${colName}`,
-      size: resolveColumnWidth(spec, database.schema),
+      size: resolveColumnWidth(spec, database.schema, rows),
       minSize: MIN_COL_WIDTH,
       maxSize: MAX_COL_WIDTH,
       accessorFn: (row) => row.properties[colName] ?? '',
       header: ({ column }) => (
-        <div className="flex min-w-0 items-center justify-between gap-1">
-          <Button
-            variant="ghost"
-            size="sm"
-            className="-ml-2 min-w-0 max-w-full shrink px-2"
-            onClick={column.getToggleSortingHandler()}
-          >
-            <span className="truncate">{database.schema[colName]?.name ?? colName}</span>
-            <ArrowUpDown className="shrink-0 opacity-50" />
-          </Button>
+        <div className="flex min-w-0 items-center justify-between">
+          <ColumnSortButton column={column} label={property?.name ?? colName} type={property?.type ?? 'text'} />
           {!opts.aiView && (
             <Button
               variant="ghost"
               size="icon-xs"
-              className="shrink-0"
-              title={secretSet.has(colName) ? opts.t('showToAgent') : opts.t('hideFromAgent')}
+              className={cn(
+                'shrink-0',
+                secret
+                  ? 'opacity-100'
+                  : 'absolute right-2 group-hover/th:static focus-visible:static ' +
+                      'opacity-0 group-hover/th:opacity-60 focus-visible:opacity-100',
+              )}
+              title={secret ? opts.t('showToAgent') : opts.t('hideFromAgent')}
               onClick={() => opts.toggleSecretColumn(colName)}
             >
-              {secretSet.has(colName) ? (
-                <BotOff className="h-3 w-3 text-[var(--secret-fg)]" />
-              ) : (
-                <Eye className="h-3 w-3 opacity-40" />
-              )}
+              {secret ? <BotOff className="h-3 w-3 text-[var(--secret-fg)]" /> : <Eye className="h-3 w-3" />}
             </Button>
           )}
         </div>
@@ -180,7 +206,7 @@ const buildDbColumns = (
       cell: ({ getValue, row }) => (
         <DbCellValue
           raw={cellStr(getValue)}
-          col={database.schema[colName]}
+          col={property}
           personIds={opts.rowPersonIds?.[row.original.id]?.[colName]}
           users={opts.users}
           onToggleUserSecret={opts.aiView ? undefined : opts.toggleUserSecret}
@@ -273,7 +299,7 @@ export function DatabaseTable(props: DatabaseTableProps) {
   );
   const columns = useMemo(
     () =>
-      buildDbColumns(database, colSpecs, secretSet, {
+      buildDbColumns(database, rows, colSpecs, secretSet, {
         t,
         aiView,
         onOpenPage: props.onOpenPage,
@@ -283,7 +309,7 @@ export function DatabaseTable(props: DatabaseTableProps) {
         rowCommentCounts,
         toggleUserSecret: (u) => void toggleUserSecret(u),
       }),
-    [colSpecs, database, secretSet, users, rowPersonIds, rowCommentCounts, aiView, props.onOpenPage, t],
+    [colSpecs, database, rows, secretSet, users, rowPersonIds, rowCommentCounts, aiView, props.onOpenPage, t],
   );
   const table = useTable({
     features: dataTableFeatures,
@@ -307,7 +333,6 @@ export function DatabaseTable(props: DatabaseTableProps) {
         onPageSizeChange={(n) => table.setPageSize(n)}
         wrapActive={prefs.wrapActive}
         onToggleWrap={prefs.toggleWrap}
-        hasCustomWidths={Object.keys(prefs.columnSizing).length > 0}
         onResetWidths={prefs.resetWidths}
       />
       <DataTableView table={table} columnCount={columns.length} emptyMessage={emptyMessage} />
@@ -340,7 +365,7 @@ function DataTableView({
   const totalWidth = table.getTotalSize();
   const cellBorderCls = 'border-r border-[var(--border)] last:border-r-0';
   return (
-    <TableFrame>
+    <TableFrame className="w-fit max-w-full">
       <Table className="table-fixed" style={{ width: `${totalWidth}px` }}>
         <colgroup>
           {flatHeaders.map((header) => (
@@ -351,7 +376,7 @@ function DataTableView({
           {table.getHeaderGroups().map((hg) => (
             <TableRow key={hg.id}>
               {hg.headers.map((header) => (
-                <TableHead key={header.id} className={cn('relative select-none pr-3', cellBorderCls)}>
+                <TableHead key={header.id} className={cn('group/th relative select-none pl-1.5 pr-2', cellBorderCls)}>
                   {header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())}
                   <div
                     role="separator"

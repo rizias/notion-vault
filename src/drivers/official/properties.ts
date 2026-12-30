@@ -167,14 +167,32 @@ const formatRichTextPart = (part: RichTextItem, origin: string, links?: Set<stri
   return `[${text}](${part.href})`;
 };
 
+const annotationFlags = ['bold', 'italic', 'strikethrough', 'underline', 'code'];
+
+const sameAnnotations = (a?: RichTextAnnotations, b?: RichTextAnnotations): boolean =>
+  (a?.color ?? 'default') === (b?.color ?? 'default') &&
+  annotationFlags.every((flag) => Boolean(a?.[flag]) === Boolean(b?.[flag]));
+
 export const joinRichText = (items: unknown, links?: Set<string>, origin = 'https://www.notion.so'): string => {
   if (!Array.isArray(items)) return '';
-  return items
-    .map((item) => {
-      const parsed = RichTextItemSchema.safeParse(item);
-      return parsed.success ? formatRichTextPart(parsed.data, origin, links) : '';
-    })
-    .join('');
+  const parts: RichTextItem[] = [];
+  let previous: RichTextItem | undefined;
+  for (const item of items) {
+    const parsed = RichTextItemSchema.safeParse(item);
+    if (!parsed.success) {
+      previous = undefined;
+      continue;
+    }
+    const part = parsed.data;
+    const plain = part.type !== 'mention' && part.type !== 'equation' && !part.href;
+    if (plain && previous && sameAnnotations(previous.annotations, part.annotations)) {
+      previous.plain_text = (previous.plain_text ?? '') + (part.plain_text ?? '');
+      continue;
+    }
+    parts.push(part);
+    previous = plain ? part : undefined;
+  }
+  return parts.map((part) => formatRichTextPart(part, origin, links)).join('');
 };
 
 export const pageTitleFromProps = (properties: Record<string, unknown> | undefined): string => {

@@ -144,6 +144,7 @@ const findUnclosedSecretStart = (
 };
 
 export const collectSecretBlockRanges = (markdown: string): { start: number; end: number }[] => {
+  if (!markdown.includes(':::secret')) return [];
   const norm = normalizeWithSourceMap(markdown);
   const tokens = sharedParser.parse(norm.text, {});
   const lineInfo = buildLineStartsEnds(norm.text);

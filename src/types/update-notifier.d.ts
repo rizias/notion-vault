@@ -17,7 +17,23 @@ declare module 'update-notifier' {
     message?: string;
   }
 
+  export interface UpdateInfo {
+    name: string;
+    current: string;
+    latest: string;
+    type: string;
+  }
+
   export interface UpdateNotifierInstance {
+    update?: UpdateInfo;
+    config?: {
+      readonly path: string;
+      get(key: string): unknown;
+      set(key: string, value: unknown): void;
+      delete(key: string): void;
+    };
+    check(): void;
+    fetchInfo(): Promise<UpdateInfo>;
     notify(options?: NotifyOptions): UpdateNotifierInstance;
   }
 

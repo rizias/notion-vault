@@ -33,6 +33,7 @@ export function renderPageMarkdown(markdown: string, options: RenderOptions = {}
     toc: [],
     usedAnchors: new Set(),
     currentPageId: options.currentPageId,
+    aiView: options.aiView,
     profile: options.profile,
     labels,
     linkStatuses: options.linkStatuses,

@@ -1,4 +1,5 @@
-import { ChevronLeft, ChevronRight, RotateCcw, WrapText } from 'lucide-react';
+import { ChevronLeft, ChevronRight, RotateCcw, Search, WrapText } from 'lucide-react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@web/components/ui/button.tsx';
 import { Input } from '@web/components/ui/input.tsx';
@@ -14,19 +15,33 @@ export function TableToolbar(props: {
   onPageSizeChange: (next: number) => void;
   wrapActive: boolean;
   onToggleWrap: () => void;
-  hasCustomWidths: boolean;
   onResetWidths: () => void;
 }) {
   const { t } = useTranslation();
+  const [filterOpen, setFilterOpen] = useState(false);
   const selectValue = STANDARD_PAGE_SIZES.has(props.pageSize) ? String(props.pageSize) : 'all';
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <Input
-        value={props.globalFilter}
-        onChange={(e) => props.onFilterChange(e.target.value)}
-        placeholder={t('dbFilterPlaceholder')}
-        className="max-w-xs"
-      />
+      {props.totalRows <= 5 && props.globalFilter === '' && !filterOpen ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          data-table-filter-toggle="1"
+          aria-label={t('dbFilterPlaceholder')}
+          title={t('dbFilterPlaceholder')}
+          onClick={() => setFilterOpen(true)}
+        >
+          <Search className="h-3.5 w-3.5" />
+        </Button>
+      ) : (
+        <Input
+          autoFocus={filterOpen && props.totalRows <= 5}
+          value={props.globalFilter}
+          onChange={(e) => props.onFilterChange(e.target.value)}
+          placeholder={t('dbFilterPlaceholder')}
+          className="max-w-xs"
+        />
+      )}
       <div className="flex flex-wrap items-center gap-1.5">
         <Button
           size="sm"
@@ -38,12 +53,10 @@ export function TableToolbar(props: {
           <WrapText className="h-3.5 w-3.5" />
           {props.wrapActive ? t('dbWrapCellsOn') : t('dbWrapCellsOff')}
         </Button>
-        {props.hasCustomWidths && (
-          <Button size="sm" variant="ghost" data-table-reset-widths="1" onClick={props.onResetWidths}>
-            <RotateCcw className="h-3.5 w-3.5" />
-            {t('dbResetColumnWidths')}
-          </Button>
-        )}
+        <Button size="sm" variant="ghost" data-table-reset-widths="1" onClick={props.onResetWidths}>
+          <RotateCcw className="h-3.5 w-3.5" />
+          {t('dbResetColumnWidths')}
+        </Button>
         {props.totalRows > 25 && (
           <Select
             value={selectValue}

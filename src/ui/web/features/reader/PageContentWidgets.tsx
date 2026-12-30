@@ -1,5 +1,5 @@
 import { createPortal } from 'react-dom';
-import type { BreadcrumbItem, PageDiscussionItem } from '@web/api/schemas.ts';
+import type { AssetItem, BreadcrumbItem, PageDiscussionItem } from '@web/api/schemas.ts';
 import { BlockCommentsWidget } from './PageComments.tsx';
 import {
   AssetControlsWidget,
@@ -13,8 +13,7 @@ import {
 
 export type { WidgetSlot };
 
-export function collectWidgetSlots(root: Element): WidgetSlot[] {
-  const slots: WidgetSlot[] = [];
+const pushSimpleSlots = (root: Element, slots: WidgetSlot[]): void => {
   for (const el of root.querySelectorAll('.nv-slot-code-actions')) slots.push({ kind: 'code', el });
   for (const el of root.querySelectorAll('.nv-slot-secret-actions')) slots.push({ kind: 'secret-block', el });
   for (const el of root.querySelectorAll('.nv-slot-secret-inline')) slots.push({ kind: 'secret-inline', el });
@@ -24,6 +23,9 @@ export function collectWidgetSlots(root: Element): WidgetSlot[] {
   for (const el of root.querySelectorAll('nav.nv-breadcrumb[data-widget="breadcrumb"]')) {
     slots.push({ kind: 'breadcrumb', el });
   }
+};
+
+const pushAssetSlots = (root: Element, slots: WidgetSlot[]): void => {
   for (const el of root.querySelectorAll('.nv-slot-asset-controls[data-asset-id]')) {
     const assetId = el.getAttribute('data-asset-id');
     if (!assetId) continue;
@@ -36,6 +38,12 @@ export function collectWidgetSlots(root: Element): WidgetSlot[] {
       reason: el.getAttribute('data-reason'),
     });
   }
+};
+
+export function collectWidgetSlots(root: Element): WidgetSlot[] {
+  const slots: WidgetSlot[] = [];
+  pushSimpleSlots(root, slots);
+  pushAssetSlots(root, slots);
   for (const el of root.querySelectorAll('.nv-slot-block-ai[data-slot-block-id]')) {
     const blockId = el.getAttribute('data-slot-block-id');
     if (!blockId) continue;
@@ -86,6 +94,8 @@ function BreadcrumbInlineWidget({
 export function PageContentWidgets({
   pageId,
   slots,
+  assetsById,
+  aiView,
   breadcrumbs,
   discussionsByBlock,
   onOpenPage,
@@ -93,6 +103,8 @@ export function PageContentWidgets({
 }: {
   pageId: string;
   slots: WidgetSlot[];
+  assetsById: ReadonlyMap<string, AssetItem>;
+  aiView?: boolean;
   breadcrumbs: BreadcrumbItem[];
   discussionsByBlock?: ReadonlyMap<string, readonly PageDiscussionItem[]>;
   onOpenPage: (id: string) => Promise<unknown>;
@@ -122,6 +134,8 @@ export function PageContentWidgets({
             <AssetControlsWidget
               key={`a-${slot.assetId}-${idx}`}
               slot={slot}
+              asset={assetsById.get(slot.assetId)}
+              aiView={aiView}
               onRefreshPage={async () => {
                 await onRefreshPage();
               }}

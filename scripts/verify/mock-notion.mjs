@@ -525,11 +525,18 @@ const buildUserContent = (ws) => ({
   },
 });
 
+const recordMainBlockFetches = (trace, requests) => {
+  for (const reqItem of requests) {
+    if (reqItem?.table === 'block' && typeof reqItem.id === 'string') trace.fetchOrder.push(reqItem.id);
+  }
+};
+
 const handleNotionEndpoint = (ws, trace, endpoint, body) => {
   if (endpoint === 'loadUserContent') return buildUserContent(ws);
   if (endpoint === 'loadPageChunk') {
     const pageId = body?.pageId ?? '';
     trace.pageChunkOrder.push(pageId);
+    trace.fetchOrder.push(pageId);
     return {
       recordMap: {
         block: collectChunkBlocks(ws, pageId),
@@ -541,7 +548,9 @@ const handleNotionEndpoint = (ws, trace, endpoint, body) => {
     };
   }
   if (endpoint === 'syncRecordValues' || endpoint === 'syncRecordValuesMain') {
-    return handleSyncRecordValues(ws, Array.isArray(body?.requests) ? body.requests : []);
+    const requests = Array.isArray(body?.requests) ? body.requests : [];
+    if (endpoint === 'syncRecordValuesMain') recordMainBlockFetches(trace, requests);
+    return handleSyncRecordValues(ws, requests);
   }
   if (endpoint === 'queryCollection') return handleQueryCollection(ws, body, trace);
   if (endpoint === 'getSignedFileUrls') return { signedUrls: [] };
@@ -560,7 +569,7 @@ const respondNotionRequest = async (ws, trace, endpoint, req, res) => {
 
 const startMockServer = async (largeDbRows) => {
   const ws = buildWorkspace(largeDbRows);
-  const trace = { pageChunkOrder: [], queryCollectionIds: [] };
+  const trace = { pageChunkOrder: [], fetchOrder: [], queryCollectionIds: [] };
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     if (req.method === 'GET' && url.pathname === '/__mock/health') {

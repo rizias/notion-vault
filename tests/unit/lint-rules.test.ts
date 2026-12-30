@@ -202,6 +202,14 @@ const PROBES: Record<string, string> = {
   'src/config/__lint_probe_cp.ts': "import { spawn } from 'node:child_process';\nexport const s = spawn;\n",
   'src/proc/nodeSpawn.ts': "import { spawn } from 'node:child_process';\nexport const spawnChild = spawn;\n",
   'tests/unit/__lint_probe_cli.test.ts': "export const entry = 'dist/cli/index.js';\n",
+  'src/ui/__lint_probe_syncRoutes.ts':
+    'export const collect = (items: string[]) => items.slice(0, 50).map((x) => ({ id: x }));\n',
+  'src/assets/__lint_probe_raw_fetch.ts': 'export const dl = (url: string) => fetch(url);\n',
+  'src/sync/asset__lint_probe_raw.ts': 'export const dl = (url: string) => globalThis.fetch(url);\n',
+  'src/assets/__lint_probe_raw_fallback.ts':
+    'export const dl = (opts: { fetchImpl?: typeof fetch }) => opts.fetchImpl ?? fetch;\n',
+  'src/assets/__lint_probe_injected_fetch.ts':
+    'export const dl = (url: string, fetchImpl: typeof fetch) => fetchImpl(url);\n',
   'tests/unit/__lint_probe_subproc.test.ts':
     "import { spawnSync } from 'node:child_process';\nexport const s = spawnSync;\n",
   'tests/integration/cli-agent-isolation.test.ts':
@@ -484,6 +492,11 @@ describe('batched oxlint architecture and standard rules', () => {
     expect(diagText('src/ui/web/features/__lint_probe_slice_var.tsx')).toContain('no-silent-ui-slice');
     expect(diagText('src/ui/web/features/__lint_probe_slice_const.tsx')).toContain('no-silent-ui-slice');
     expect(getDiags('src/ui/web/features/__lint_probe_slice_ok.tsx')).toEqual([]);
+    expect(diagText('src/ui/__lint_probe_syncRoutes.ts')).toContain('no-silent-ui-slice');
+    expect(diagText('src/assets/__lint_probe_raw_fetch.ts')).toContain('no-raw-asset-fetch');
+    expect(diagText('src/sync/asset__lint_probe_raw.ts')).toContain('no-raw-asset-fetch');
+    expect(diagText('src/assets/__lint_probe_raw_fallback.ts')).toContain('no-raw-asset-fetch');
+    expect(getDiags('src/assets/__lint_probe_injected_fetch.ts')).toEqual([]);
     expect(diagText('src/ui/__lint_probe_scan_bad.ts')).toContain('listExistingPageIds');
     expect(diagText('src/ui/__lint_probe_scan_taut.ts')).toContain('no-unbounded-pages-scan');
     expect(diagText('src/ui/__lint_probe_scan_concat.ts')).toContain('no-unbounded-pages-scan');

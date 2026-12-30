@@ -52,6 +52,24 @@ const resolveExtension = (mime: string, originalName: string): string => {
   return /^\.[a-z0-9]{1,8}$/.test(parsed) ? parsed : '.bin';
 };
 
+export async function renderThumbnail(sourcePath: string): Promise<Buffer | null> {
+  try {
+    const stat = fs.statSync(sourcePath);
+    const image = sharp(sourcePath, { limitInputPixels: 40_000_000 }).autoOrient();
+    const meta = await image.metadata();
+    if (!RASTER_MEDIA_TYPES.has(meta.mediaType ?? '')) return null;
+    const maxDim = Math.max(meta.width ?? 0, meta.height ?? 0);
+    if (stat.size <= LAZY_THUMB_MIN_BYTES && maxDim <= LAZY_THUMB_MIN_DIM) return null;
+    const preview = await image
+      .resize({ width: 1200, height: 1200, fit: 'inside', withoutEnlargement: true })
+      .webp({ quality: 82 })
+      .toBuffer();
+    return preview.byteLength < stat.size ? preview : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function generateLazyThumbnail(
   sourcePath: string,
   paths: Pick<ProfilePaths, 'privateAssetsDir'>,
@@ -60,20 +78,11 @@ export async function generateLazyThumbnail(
   const thumbName = `${sha256}.thumb.webp`;
   const thumbFile = path.join(assetThumbsDir(paths), thumbName);
   if (fs.existsSync(thumbFile)) return thumbName;
+  const preview = await renderThumbnail(sourcePath);
+  if (!preview) return null;
   try {
-    const stat = fs.statSync(sourcePath);
-    const image = sharp(sourcePath, { limitInputPixels: 40_000_000 }).autoOrient();
-    const meta = await image.metadata();
-    if (!RASTER_MEDIA_TYPES.has(meta.mediaType ?? '')) return null;
-    const maxDim = Math.max(meta.width ?? 0, meta.height ?? 0);
-    if (stat.size <= LAZY_THUMB_MIN_BYTES && maxDim <= LAZY_THUMB_MIN_DIM) return null;
     ensurePrivateDir(paths.privateAssetsDir);
     ensurePrivateDir(assetThumbsDir(paths));
-    const preview = await image
-      .resize({ width: 1200, height: 1200, fit: 'inside', withoutEnlargement: true })
-      .webp({ quality: 82 })
-      .toBuffer();
-    if (preview.byteLength >= stat.size) return null;
     writeFileAtomic(thumbFile, preview, 0o600);
     return thumbName;
   } catch {
@@ -194,7 +203,10 @@ const streamReaderToFile = async (
       throw new Error(`Asset exceeds limit of ${maxBytes} bytes`);
     }
     hash.update(value);
-    fs.writeSync(fd, value);
+    let written = 0;
+    while (written < value.byteLength) {
+      written += fs.writeSync(fd, value, written, value.byteLength - written);
+    }
   }
   return { sha256: hash.digest('hex'), sizeBytes: total };
 };
@@ -238,8 +250,9 @@ export interface DownloadAssetInput {
   originalName: string;
   maxBytes: number;
   timeoutMs: number;
+  applyTimeout?: boolean;
   signal?: AbortSignal;
-  fetchImpl?: typeof fetch;
+  fetchImpl: typeof fetch;
 }
 
 const buildAssetRequestHeaders = (headers: Record<string, string>): Record<string, string> =>
@@ -265,12 +278,16 @@ export async function downloadAndStageAsset(
   paths: Pick<ProfilePaths, 'privateAssetsDir'>,
   input: DownloadAssetInput,
 ): Promise<StagedAssetFiles> {
-  const fetchImpl = input.fetchImpl ?? fetch;
-  const timeout = AbortSignal.timeout(input.timeoutMs);
-  const response = await fetchImpl(input.url, {
+  const signal =
+    input.applyTimeout === false
+      ? input.signal
+      : input.signal
+        ? AbortSignal.any([input.signal, AbortSignal.timeout(input.timeoutMs)])
+        : AbortSignal.timeout(input.timeoutMs);
+  const response = await input.fetchImpl(input.url, {
     headers: buildAssetRequestHeaders(input.headers),
     redirect: 'follow',
-    signal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout,
+    signal,
   });
   const contentType = await assertValidAssetResponse(response);
   const stagingDir = assetStagingDir(paths);

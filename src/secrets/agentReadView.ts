@@ -7,30 +7,23 @@ import { openVaultReadOnly, withReadTransaction } from '../storage/db.js';
 import { readStr } from '../storage/rowParsers.js';
 import { getAssetRecord, listDatabaseRecords, listPageAssets } from '../storage/vaultMeta.js';
 import { listPageSummaryRecords } from '../storage/vaultPages.js';
-import {
-  listAllFindingRecords,
-  listSecretPhraseRecords,
-  listSecretPhrasesForPageRecords,
-} from '../storage/vaultSecrets.js';
 import { hasStorageTable } from '../storage/vaultPrivacy.js';
 import { hasUsersTable } from '../storage/vaultUsers.js';
-import type { AssetRecord, DatabaseRecord, DatabaseRowRecord, PageSummaryRecord } from '../storage/vaultTypes.js';
+import type { AssetRecord, DatabaseRecord, DatabaseRowRecord } from '../storage/vaultTypes.js';
 import { type AgentDiffResult, buildAgentDiff, runBatchedSearch } from './agentReadHelpers.js';
 import { computeEffectivelyLockedState, isAssetEffectivelySecretDb, isPageEffectivelyLocked } from './policy.js';
 import {
   type AgentAssetView,
   type AgentPageView,
-  applyPageFindingOverrides,
   buildPageView,
   hasCorruptDatabaseSecrecyMetadata,
-  isDatabaseTitleColumnSecret,
   loadRedactionContext,
-  type RedactionContext,
   redactPageForAgentDb,
   type RedactionUiOpts,
   toAgentAssetView,
 } from './redactionCore.js';
 import { redactDatabaseForAgentDb, sanitizeDatabaseSchema } from './redactionDb.js';
+import { buildBulkPhraseIndex, loadAssetNameRedactor, loadBulkRedaction } from './redactionMetadata.js';
 import { redactPlainValue } from './redactor.js';
 import { sanitizeFtsQuery } from './searchIndex.js';
 
@@ -41,40 +34,12 @@ const readPageOrigin = (db: DatabaseSync, pageId: string): string => {
   return row ? readStr(row, 'origin', 'https://www.notion.so') : 'https://www.notion.so';
 };
 
-const resolveSummaryTitle = (
-  summary: PageSummaryRecord,
-  meta: {
-    locked: boolean;
-    titleMasked: boolean;
-    rctx: RedactionContext;
-    phrases: readonly string[];
-  },
-): string => {
-  if (meta.locked) return '[SECRET PAGE]';
-  if (meta.titleMasked) return '[REDACTED:column]';
-  return redactPlainValue(
-    summary.title,
-    meta.rctx.confirmedValues,
-    meta.rctx.allowedFingerprints,
-    meta.phrases,
-    meta.rctx.allUsers.length > 0 ? undefined : meta.rctx.hiddenUserTerms,
-    meta.rctx.allUsers.length > 0 ? meta.rctx.hiddenPersonTerms : undefined,
-  );
-};
-
-const buildAssetMeta = (db: DatabaseSync, pageId: string, paths: Pick<ProfilePaths, 'publicAssetsDir'>) => {
-  const rctx = loadRedactionContext(db);
-  return {
-    paths,
-    pageLocked: isPageEffectivelyLocked(db, pageId),
-    origin: readPageOrigin(db, pageId),
-    confirmedValues: rctx.confirmedValues,
-    allowedFingerprints: rctx.allowedFingerprints,
-    phrases: listSecretPhrasesForPageRecords(db, pageId).map((p) => p.phrase),
-    hiddenUserTerms: rctx.allUsers.length > 0 ? undefined : rctx.hiddenUserTerms,
-    hiddenPersonTerms: rctx.allUsers.length > 0 ? rctx.hiddenPersonTerms : undefined,
-  };
-};
+const buildAssetMeta = (db: DatabaseSync, pageId: string, paths: Pick<ProfilePaths, 'publicAssetsDir'>) => ({
+  paths,
+  pageLocked: isPageEffectivelyLocked(db, pageId),
+  origin: readPageOrigin(db, pageId),
+  redactName: loadAssetNameRedactor(db, pageId),
+});
 
 const toView = (
   db: DatabaseSync,
@@ -86,11 +51,7 @@ const toView = (
     isSecret: isAssetEffectivelySecretDb(db, asset, meta.pageLocked),
     origin: meta.origin,
     paths: meta.paths,
-    confirmedValues: meta.confirmedValues,
-    allowedFingerprints: meta.allowedFingerprints,
-    phrases: meta.phrases,
-    hiddenUserTerms: meta.hiddenUserTerms,
-    hiddenPersonTerms: meta.hiddenPersonTerms,
+    redactName: meta.redactName,
   });
 
 export interface AgentExportSnapshot {
@@ -168,38 +129,6 @@ const computePolicyGeneration = (db: DatabaseSync): string => {
   return hash.digest('hex');
 };
 
-const buildBulkPhraseIndex = (db: DatabaseSync) => {
-  const globalPhrases: string[] = [];
-  const byPage = new Map<string, string[]>();
-  for (const p of listSecretPhraseRecords(db)) {
-    if (!p.pageId) {
-      globalPhrases.push(p.phrase);
-      continue;
-    }
-    const list = byPage.get(p.pageId);
-    if (list) list.push(p.phrase);
-    else byPage.set(p.pageId, [p.phrase]);
-  }
-  return { globalPhrases, byPage };
-};
-
-const collectSecretTitlePageIds = (db: DatabaseSync): Set<string> => {
-  const secretTitleDbs = db
-    .prepare('SELECT id FROM databases')
-    .all()
-    .map((r) => readStr(r, 'id'))
-    .filter((id) => isDatabaseTitleColumnSecret(db, id));
-  const masked = new Set<string>();
-  if (secretTitleDbs.length === 0) return masked;
-  const pageStmt = db.prepare(
-    'SELECT id FROM pages WHERE database_id = ? UNION SELECT page_id FROM database_rows WHERE database_id = ?',
-  );
-  for (const dbId of secretTitleDbs) {
-    for (const row of pageStmt.all(dbId, dbId)) masked.add(readStr(row, 'id'));
-  }
-  return masked;
-};
-
 export class AgentReadView {
   private readonly db: DatabaseSync | null;
   private readonly paths: Pick<ProfilePaths, 'publicAssetsDir'>;
@@ -227,35 +156,12 @@ export class AgentReadView {
     const db = this.db;
     if (!db) return [];
     return withReadTransaction(db, () => {
-      const rctx = loadRedactionContext(db);
-      const lockedState = computeEffectivelyLockedState(db);
-      const { globalPhrases, byPage } = buildBulkPhraseIndex(db);
-      const findingsByPage = new Map<string, ReturnType<typeof listAllFindingRecords>>();
-      for (const f of listAllFindingRecords(db)) {
-        const list = findingsByPage.get(f.pageId);
-        if (list) list.push(f);
-        else findingsByPage.set(f.pageId, [f]);
-      }
-      const secretTitlePages = collectSecretTitlePageIds(db);
+      const { lockedPages } = computeEffectivelyLockedState(db);
+      const redaction = loadBulkRedaction(db, lockedPages);
       return listPageSummaryRecords(db, includeRows).map((summary) => {
-        const locked = lockedState.lockedPages.has(summary.id);
-        const pagePhrases = byPage.get(summary.id);
-        const phrases = pagePhrases ? [...globalPhrases, ...pagePhrases] : globalPhrases;
-        const pageCtx = applyPageFindingOverrides(
-          rctx.allowedFingerprints,
-          rctx.confirmedValues,
-          findingsByPage.get(summary.id) ?? [],
-        );
-        const titleMasked = secretTitlePages.has(summary.id);
-        const title = resolveSummaryTitle(summary, { locked, titleMasked, rctx: { ...rctx, ...pageCtx }, phrases });
-        const safeHint = redactPlainValue(
-          summary.agentHint ?? '',
-          pageCtx.confirmedValues,
-          pageCtx.allowedFingerprints,
-          phrases,
-          rctx.allUsers.length > 0 ? undefined : rctx.hiddenUserTerms,
-          rctx.allUsers.length > 0 ? rctx.hiddenPersonTerms : undefined,
-        );
+        const locked = lockedPages.has(summary.id);
+        const title = redaction.title(summary.id, summary.title);
+        const safeHint = redaction.pageValue(summary.id, summary.agentHint ?? '');
         return buildPageView(summary, { title, locked, safeHint, redactedMarkdown: '', redactions: [] });
       });
     });

@@ -20,6 +20,7 @@ import {
 } from './scripts/lint-rules/testRules.mjs';
 import {
   noHandrolledBadge,
+  noRawAssetFetch,
   noSilentUiSlice,
   noUnboundedPagesScan,
   requireTableFrame,
@@ -38,6 +39,7 @@ export {
   noLogicInTests,
   noMarkdownParsingOutsideMarkdownLayer,
   noNodeChildProcess,
+  noRawAssetFetch,
   noRawUiHtml,
   noSilentUiSlice,
   noSubprocessInFastTests,
@@ -64,6 +66,7 @@ export default {
     'no-unsafe-json-parse': noUnsafeJsonParse,
     'no-handrolled-badge': noHandrolledBadge,
     'require-table-frame': requireTableFrame,
+    'no-raw-asset-fetch': noRawAssetFetch,
     'no-silent-ui-slice': noSilentUiSlice,
     'no-unbounded-pages-scan': noUnboundedPagesScan,
   },

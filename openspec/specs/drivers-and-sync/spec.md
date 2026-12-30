@@ -62,6 +62,22 @@ block types SHALL preserve any text properties and traverse child blocks safely.
 - WHEN a synced page contains an unrecognized Notion block type with text content
 - THEN the driver emits the text content and traverses child blocks without failing the page sync
 
+### Requirement: Untitled inline databases and adjacent text formatting
+
+Both drivers SHALL emit `title: ''` for untitled inline database blocks and keep the database UUID in the ID field.
+Before applying Markdown wrappers, both drivers SHALL combine consecutive plain text runs with identical stylistic
+marks or annotations, including color. Links, mentions, equations and unknown session marks SHALL stay separate.
+
+#### Scenario: Consecutive bold text inside a page
+
+- WHEN two adjacent text runs have the same bold formatting
+- THEN the Markdown contains a single bold span with the original text and spacing
+
+#### Scenario: Inline database without a name
+
+- WHEN neither the collection nor its block supplies a title
+- THEN the emitted database reference has an empty title and the database marker retains its ID
+
 ### Requirement: Branch exclusions and inaccessible links
 
 Users SHALL be able to exclude pages or branches from synchronization (`sync_exclusions`). When syncing encounters HTTP
@@ -312,3 +328,77 @@ with their discussions.
 
 - WHEN a database has more than 200 rows and an older unsynced row has `hasDiscussions: true`
 - THEN `selectAutoRowPageIds` includes that commented row alongside already-synced and newest rows
+
+### Requirement: Persisted database row content flags and lossless shared-scope scheduling
+
+Each profile's `vault.sqlite` SHALL store nullable `has_body_content` and `has_discussions` flags in an additive
+`database_row_flags` table (`CREATE TABLE IF NOT EXISTS`, keyed by `(database_id, row_id)`) without `ALTER TABLE` or
+bumping `VAULT_SCHEMA_VERSION`. Sync SHALL skip a database row card's body fetch only when BOTH
+`has_body_content === false` AND `has_discussions === false` AND the page does not already exist in `pages` (checked
+via `listExistingPageIds`). Incomplete session blocks and `official-api` rows SHALL leave flags unknown (`NULL`) and
+fail open.
+
+Database refresh state SHALL be separated from per-scope card selection: `refreshedDbIds` SHALL record only
+successfully applied full refreshes (never `stale`, `error`, or `smart` TTL skips), a subsequent `all` scope SHALL
+re-select or refresh cards independently, and `refreshHostDatabases` SHALL NOT overwrite freshly filtered databases
+with unfiltered SQLite fallback rows.
+
+#### Scenario: Empty cards stay skipped on repeat refresh while shared all scope receives all non-empty cards
+
+- WHEN a 5,000-row database contains 4,997 confirmed-empty cards with no discussions and 3 non-empty or commented cards
+- THEN both the initial refresh and repeat `refreshHostDatabases` queue only those 3 cards, and a shared database
+  visited under `table_only` or `smart` before `all` still delivers 100% of eligible cards to the `all` scope
+
+### Requirement: Batched database row card loading with comment safety and phase-accurate ETA
+
+`NotionDriver` SHALL expose an optional `fetchPages(pageIds, signal)` returning per-card discriminated results
+(`ok`, `fallback`, or `error`). The `session` driver SHALL implement batched loading via `syncRecordValuesMain` (root
+blocks up to `100`, nested blocks up to `500`, collections/views/discussions/comments up to `100`, users up to `100`)
+with binary-split isolation on HTTP `400/403/404`, shared snapshot assembly matching single `fetchPage`, explicit
+permission-denial handling, and per-card fallback when a record or nested block is silently omitted.
+
+Comment hydration SHALL exclude child-page blocks from a parent page's discussion ownership and SHALL omit
+`discussions` from the snapshot whenever any requested discussion or comment is silently omitted so previously saved
+comments are never overwritten and `page_comment_sync` is not stamped prematurely. `SyncProgressTracker` SHALL track
+`phaseStartedAt` and `phaseCompleted` so ETA reflects the active phase's throughput.
+
+#### Scenario: 101 row cards hydrate in bounded batches without losing comments
+
+- WHEN sync drains 101 database row cards with the `session` driver
+- THEN root cards load via at most 2 `syncRecordValuesMain` calls instead of 101 `loadPageChunk` calls, omitted
+  comments preserve existing saved discussions, and child-page discussions stay on the child page
+
+### Requirement: Rate-limited retried asset and media downloads with chunked signing
+
+Attachment and page-media downloads SHALL run through a shared per-profile/server rate-limited fetch transport
+honoring configured `rateLimitMs` (default `350 ms`), retrying HTTP `429`, `502`, `503`, and `504` up to 4 total
+attempts, honoring `Retry-After` up to 5 minutes, and extending the shared cooldown on every `429` response (with
+waiters rechecking extended cooldowns). Attachment sync SHALL filter out already-saved and stale assets before signing,
+sign and download in chunks of `50`, re-sign once on HTTP `403`, loop on short disk writes, and sanitize upstream
+URLs/credentials before persisting `last_error` or emitting diagnostic errors. `POST /api/assets/retry?async=1` SHALL
+run bulk retries as a cancellable background job.
+
+#### Scenario: HTTP 429 retries with shared cooldown and chunked signing avoids expiring URLs
+
+- WHEN asset or cover downloads encounter HTTP `429` with `Retry-After` across more than 50 pending files
+- THEN requests wait for the shared cooldown, retry and recover cleanly, sign at most 50 items before downloading each
+  chunk, and store sanitized errors without leaking signed URLs
+
+### Requirement: Recover incomplete comment hydration
+
+Session sync SHALL preserve saved discussions and invalidate prior completion after incomplete hydration. Lack of
+comment support alone SHALL NOT mark a snapshot incomplete.
+
+#### Scenario: Missing reply on a nested block
+
+- WHEN a reply is omitted but the card version stays unchanged
+- THEN the next incremental sync retries the card and only complete hydration replaces the saved thread
+
+### Requirement: Isolate shared download cooldowns
+
+Downloads and retries SHALL share cooldowns only for the same profile, resolved server and rate.
+
+#### Scenario: Matching rates across servers
+
+- WHEN two servers have equal rates
+- THEN a cooldown on one leaves the other unaffected

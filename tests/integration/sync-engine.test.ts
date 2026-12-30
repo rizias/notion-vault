@@ -835,4 +835,80 @@ describe('sync engine, media caching, and parallel profile runtimes', () => {
     expect(vault.getPage(s1Row)).toBeDefined();
     expect(vault.getDatabase(db1)?.rows).toHaveLength(1);
   });
+
+  it('delivers non-empty cards to all scope after table_only or smart TTL on shared DB', async () => {
+    makeTempHome('nv-sync-shared-db-depths-');
+    const { config, vault } = openTestVault();
+    const hTable = '00000000-0000-4000-8000-00000000f201';
+    const hAll = '00000000-0000-4000-8000-00000000f202';
+    const sharedDb = '00000000-0000-4000-8000-00000000f203';
+    const cardId = '00000000-0000-4000-8000-00000000f204';
+    const dbRef = { id: sharedDb, blockId: 'b-shared', title: 'Shared', schema: {}, viewIds: ['v1'] };
+    const dbsByPage = new Map([
+      [hTable, [dbRef]],
+      [hAll, [dbRef]],
+    ]);
+    const baseScope = { serverName: 'main', dbDays: 30, createdAt: '2026-01-01T00:00:00.000Z' };
+    vault.upsertScope({ ...baseScope, id: 'sc-t', rootPageId: hTable, label: 'T', dbDepth: 'table_only' });
+    vault.upsertScope({ ...baseScope, id: 'sc-a', rootPageId: hAll, label: 'A', dbDepth: 'all' });
+    const row = {
+      id: 'r-nonempty',
+      pageId: cardId,
+      title: 'Card',
+      properties: {},
+      remoteEditedAt: null,
+      hasBodyContent: true,
+      hasDiscussions: false,
+    };
+    const driver: NotionDriver = {
+      ...mkDriver(async (id) => mkSnap(id, `body-${id}`, 1, { databases: dbsByPage.get(id) ?? [] })),
+      fetchDatabase: async () => ({ id: sharedDb, pageId: hTable, title: 'Shared', schema: {}, rows: [row] }),
+    };
+    await runSync(vault, config, {}, driver);
+    expect(vault.getPage(cardId)).toBeDefined();
+  });
+
+  it('allows all scope to refresh a 2000-row DB after smart TTL skip in same run', async () => {
+    makeTempHome('nv-sync-smart-then-all-');
+    const { config, vault } = openTestVault();
+    const hSmart = '00000000-0000-4000-8000-00000000f301';
+    const hAll = '00000000-0000-4000-8000-00000000f302';
+    const bigDb = '00000000-0000-4000-8000-00000000f303';
+    const dbRef = { id: bigDb, blockId: 'b-big', title: 'Big', schema: {}, viewIds: ['v1'] };
+    const nowIso = new Date().toISOString();
+    const rowBase = { databaseId: bigDb, properties: {}, remoteEditedAt: '2026-12-28T00:00:00.000Z', syncedAt: nowIso };
+    const rows = Array.from({ length: 2000 }, (_, i) => ({
+      ...rowBase,
+      id: `r-${i}`,
+      pageId: `p-${i}`,
+      title: `Row ${i}`,
+      hasBodyContent: false,
+      hasDiscussions: false,
+    }));
+    vault.refreshDatabaseSnapshot({
+      id: bigDb,
+      pageId: hSmart,
+      blockId: 'b-big',
+      viewIds: ['v1'],
+      title: 'Big',
+      schema: {},
+      syncedAt: nowIso,
+      rows,
+    });
+    const baseScope = { serverName: 'main', dbDays: 30, createdAt: '2026-01-01T00:00:00.000Z' };
+    vault.upsertScope({ ...baseScope, id: 'sc-s', rootPageId: hSmart, label: 'S', dbDepth: 'smart' });
+    vault.upsertScope({ ...baseScope, id: 'sc-a', rootPageId: hAll, label: 'A', dbDepth: 'all' });
+    let fetchDbCalls = 0;
+    const newRow = { ...rowBase, id: 'r-2000', pageId: 'p-2000', title: 'New', hasBodyContent: true };
+    const driver: NotionDriver = {
+      ...mkDriver(async (id) => mkSnap(id, 'body', 1, { databases: [dbRef] })),
+      fetchDatabase: async () => {
+        fetchDbCalls += 1;
+        return { id: bigDb, pageId: hAll, title: 'Big', schema: {}, rows: [...rows, newRow] };
+      },
+    };
+    await runSync(vault, config, {}, driver);
+    expect(fetchDbCalls).toBe(1);
+    expect(vault.countDatabaseRows(bigDb)).toBe(2001);
+  });
 });

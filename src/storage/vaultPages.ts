@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { extractDatabaseMarkerIds } from '../markdown/index.js';
-import { withTransaction } from './db.js';
+import { ensureUnicodeLower, withTransaction } from './db.js';
 import { parsePageRow, parsePageSummaryRow, parseSyncStatus, readNum, readOptStr, readStr } from './rowParsers.js';
 import { syncPageDatabaseMarkersRecords } from './vaultMeta.js';
 import type { PageRecord, PageSummaryRecord, SyncStatus } from './vaultTypes.js';
@@ -264,4 +264,82 @@ export function searchHumanPages(db: DatabaseSync, query: string, limit = 30, ca
     if (matchedIds.length >= limit) break;
   }
   return matchedIds.map((id) => getPageRecord(db, id)).filter((p): p is PageRecord => p !== undefined);
+}
+
+export interface VaultPageCounts {
+  total: number;
+  regularPages: number;
+  dbRowPages: number;
+  favorites: number;
+  synced: number;
+  edited: number;
+  diverged: number;
+  inaccessible: number;
+  error: number;
+}
+
+const PAGE_COUNTS_SQL = `SELECT
+  COUNT(*) AS total,
+  COALESCE(SUM(CASE WHEN is_database_row = 0 THEN 1 ELSE 0 END), 0) AS regular_pages,
+  COALESCE(SUM(CASE WHEN is_database_row = 1 THEN 1 ELSE 0 END), 0) AS db_row_pages,
+  COALESCE(SUM(CASE WHEN is_database_row = 0 AND is_favorite = 1 THEN 1 ELSE 0 END), 0) AS favorites,
+  COALESCE(SUM(CASE WHEN sync_status = 'synced' THEN 1 ELSE 0 END), 0) AS synced,
+  COALESCE(SUM(CASE WHEN sync_status = 'edited' THEN 1 ELSE 0 END), 0) AS edited,
+  COALESCE(SUM(CASE WHEN sync_status = 'diverged' THEN 1 ELSE 0 END), 0) AS diverged,
+  COALESCE(SUM(CASE WHEN sync_status = 'inaccessible' THEN 1 ELSE 0 END), 0) AS inaccessible,
+  COALESCE(SUM(CASE WHEN sync_status = 'error' THEN 1 ELSE 0 END), 0) AS error
+FROM pages`;
+
+export function getVaultPageCounts(db: DatabaseSync): VaultPageCounts {
+  const row = db.prepare(PAGE_COUNTS_SQL).get();
+  if (!row) {
+    return {
+      total: 0,
+      regularPages: 0,
+      dbRowPages: 0,
+      favorites: 0,
+      synced: 0,
+      edited: 0,
+      diverged: 0,
+      inaccessible: 0,
+      error: 0,
+    };
+  }
+  return {
+    total: readNum(row, 'total', 0),
+    regularPages: readNum(row, 'regular_pages', 0),
+    dbRowPages: readNum(row, 'db_row_pages', 0),
+    favorites: readNum(row, 'favorites', 0),
+    synced: readNum(row, 'synced', 0),
+    edited: readNum(row, 'edited', 0),
+    diverged: readNum(row, 'diverged', 0),
+    inaccessible: readNum(row, 'inaccessible', 0),
+    error: readNum(row, 'error', 0),
+  };
+}
+
+export function listPagesByStatusPage(
+  db: DatabaseSync,
+  statuses: readonly SyncStatus[],
+  opts: { offset?: number; limit?: number; q?: string } = {},
+): { items: PageSummaryRecord[]; total: number } {
+  if (statuses.length === 0) return { items: [], total: 0 };
+  ensureUnicodeLower(db);
+  const placeholders = statuses.map(() => '?').join(', ');
+  const q = opts.q?.trim().toLowerCase() ?? '';
+  const like = `%${q.replace(/[%_\\]/g, '\\$&')}%`;
+  const textMatch =
+    "(nv_lower(title) LIKE ? ESCAPE '\\' OR nv_lower(id) LIKE ? ESCAPE '\\'" +
+    " OR nv_lower(COALESCE(last_error, '')) LIKE ? ESCAPE '\\')";
+  const whereFinal = q ? `sync_status IN (${placeholders}) AND ${textMatch}` : `sync_status IN (${placeholders})`;
+  const params = q ? [...statuses, like, like, like] : [...statuses];
+  const countRow = db.prepare(`SELECT COUNT(*) AS total FROM pages WHERE ${whereFinal}`).get(...params);
+  const total = countRow ? readNum(countRow, 'total', 0) : 0;
+  const limit = Math.min(Math.max(1, Math.floor(opts.limit ?? 50)), 200);
+  const offset = Math.max(0, Math.floor(opts.offset ?? 0));
+  const sql =
+    `SELECT * FROM pages WHERE ${whereFinal}` +
+    ' ORDER BY is_database_row ASC, synced_at DESC, id ASC LIMIT ? OFFSET ?';
+  const rows = db.prepare(sql).all(...params, limit, offset);
+  return { items: rows.map(parsePageSummaryRow), total };
 }

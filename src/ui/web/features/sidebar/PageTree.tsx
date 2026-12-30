@@ -55,19 +55,11 @@ interface PageTreeProps {
 const matchesFilter = (p: PageSummary, filter: SidebarFilter): boolean => {
   if (filter === 'favorites') return p.isFavorite;
   if (filter === 'recent') return Boolean(p.viewedAt);
-  if (filter === 'changed') return p.syncStatus === 'edited' || p.syncStatus === 'diverged';
-  if (filter === 'errors') return p.syncStatus === 'error' || p.syncStatus === 'inaccessible';
   return true;
 };
 
 const filterLabelKey = (filter: Exclude<SidebarFilter, 'all'>): string =>
-  filter === 'favorites'
-    ? 'navFavorites'
-    : filter === 'recent'
-      ? 'navRecent'
-      : filter === 'changed'
-        ? 'navChanged'
-        : 'navErrors';
+  filter === 'favorites' ? 'navFavorites' : 'navRecent';
 
 interface FlatTreeItem {
   key: string;

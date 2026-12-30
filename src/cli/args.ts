@@ -53,8 +53,19 @@ const BOOLEAN_FLAGS = new Set([
   'keep-markers',
   'app',
   'no-browser',
+  'no-update-notifier',
 ]);
-const GLOBAL_FLAGS = new Set(['config', 'profile', 'lang', 'host', 'port', 'json', 'help', 'version']);
+const GLOBAL_FLAGS = new Set([
+  'config',
+  'profile',
+  'lang',
+  'host',
+  'port',
+  'json',
+  'help',
+  'version',
+  'no-update-notifier',
+]);
 const ALLOWED_LANGS = new Set(['en', 'ru']);
 const NEG_NUMBER_RE = /^-\d+(?:\.\d+)?$/;
 

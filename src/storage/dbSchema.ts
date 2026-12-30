@@ -83,6 +83,18 @@ CREATE TABLE IF NOT EXISTS page_layouts (
 );
 `;
 
+export const DATABASE_ROW_FLAGS_DDL = `
+CREATE TABLE IF NOT EXISTS database_row_flags (
+  database_id TEXT NOT NULL REFERENCES databases(id) ON DELETE CASCADE,
+  row_id TEXT NOT NULL,
+  page_id TEXT NOT NULL,
+  has_body_content INTEGER,
+  has_discussions INTEGER,
+  PRIMARY KEY (database_id, row_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_row_flags_db_page ON database_row_flags(database_id, page_id);
+`;
+
 export const COMMENTS_TABLES_DDL = `
 CREATE TABLE IF NOT EXISTS page_discussions (
   id TEXT PRIMARY KEY,
@@ -340,4 +352,5 @@ ${USERS_TABLE_DDL}
 ${PRIVACY_TABLES_DDL}
 ${VIEWS_AND_LAYOUT_DDL}
 ${COMMENTS_TABLES_DDL}
+${DATABASE_ROW_FLAGS_DDL}
 `;

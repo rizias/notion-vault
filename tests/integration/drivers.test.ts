@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { getEventListeners } from 'node:events';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -6,6 +7,9 @@ import { RateLimiter, waitBackoff } from '../../src/drivers/rateLimiter.js';
 import { SessionClient } from '../../src/drivers/session/client.js';
 import { SessionDriver } from '../../src/drivers/session/driver.js';
 import { collectRootsFromUserContent } from '../../src/drivers/session/rootDiscovery.js';
+import { applySnapshotToVault } from '../../src/sync/snapshotApply.js';
+import { createVersionBatchChecker } from '../../src/sync/versionCheck.js';
+import { makeTempHome, openTestVault } from '../helpers/seedFixtures.js';
 
 const ROOT_ID = '00000000-0000-4000-8000-000000000010';
 const CHILD_ID = '00000000-0000-4000-8000-000000000011';
@@ -17,6 +21,34 @@ const UrlsBodySchema = z.object({ urls: z.array(z.object({ url: z.string() })) }
 
 const jsonResponse = (body: unknown, status = 200, headers: Record<string, string> = {}): Response =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } });
+
+const nestedReplyDriver = (version: number, comments: string[], replies: Record<string, string>) => {
+  const recordMap = {
+    block: {
+      [PAGE_ID]: { value: { id: PAGE_ID, type: 'page', alive: true, version, content: [CHILD_ID] } },
+      [CHILD_ID]: { value: { id: CHILD_ID, type: 'text', alive: true, parent_id: PAGE_ID, discussions: [ROOT_ID] } },
+    },
+    discussion: { [ROOT_ID]: { value: { id: ROOT_ID, parent_id: CHILD_ID, alive: true, comments } } },
+    comment: Object.fromEntries(
+      Object.entries(replies).map(([id, text], i) => [
+        id,
+        { value: { id, alive: true, text: [[text]], created_time: 1000 + i } },
+      ]),
+    ),
+  };
+  return new SessionDriver({
+    origin: 'https://example.test',
+    timeoutMs: 1000,
+    rateLimitMs: 0,
+    fetchImpl: async () => jsonResponse({ recordMap }),
+  });
+};
+
+async function fetchCard(driver: SessionDriver) {
+  const result = (await driver.fetchPages([PAGE_ID])).get(PAGE_ID);
+  assert(result?.ok);
+  return { ...result.snapshot, createdBy: 'Author' };
+}
 
 const makePartialUserMergeRoutes = (uid: string) =>
   new Map<string, () => Response>([
@@ -901,5 +933,200 @@ describe('Notion session and official-api drivers', () => {
       notion_user: { [uid]: { value: { id: uid, name: 'Bob Jones' } } },
     });
     expect(roots[0]?.title).toBe('Team @Bob Jones');
+  });
+
+  it('batches 101 row cards via syncRecordValuesMain with fallback and comment guards', async () => {
+    const ids = Array.from({ length: 101 }, (_, i) => `00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`);
+    const rootCalls: number[] = [];
+    const chunkCalls: string[] = [];
+    const blocksById = new Map(
+      ids.map((id, i) => [
+        id,
+        { value: { id, type: 'page', version: 1, alive: true, properties: { title: [[`C${i}`]] }, content: [] } },
+      ]),
+    );
+    const reqSchema = z.object({ requests: z.array(z.object({ id: z.string() })) });
+    const handlers = new Map<string, (body: string) => Response>([
+      [
+        '/api/v3/loadPageChunk',
+        () => (chunkCalls.push('loadPageChunk'), jsonResponse({ recordMap: { block: {} }, cursor: { stack: [] } })),
+      ],
+      [
+        '/api/v3/syncRecordValuesMain',
+        (raw) => {
+          const rawJson: unknown = JSON.parse(raw);
+          const parsed = reqSchema.parse(rawJson);
+          rootCalls.push(parsed.requests.length);
+          const block = Object.fromEntries(
+            parsed.requests.filter((r) => r.id !== ids[100]).map((r) => [r.id, blocksById.get(r.id)]),
+          );
+          return jsonResponse({ recordMap: { block } });
+        },
+      ],
+    ]);
+    const fallbackHandler = () => jsonResponse({ recordMap: { block: {} } });
+    const driver = new SessionDriver({
+      origin: 'https://example.org',
+      timeoutMs: 1000,
+      rateLimitMs: 0,
+      fetchImpl: async (url, init) => {
+        const body = await new Request(url, init).text();
+        return (handlers.get(new URL(new Request(url).url).pathname) ?? fallbackHandler)(body);
+      },
+    });
+    const res = await driver.fetchPages(ids);
+    expect(chunkCalls).toEqual([]);
+    expect(rootCalls).toEqual([100, 1]);
+    expect(res.get(ids[0] ?? '')?.ok).toBe(true);
+    expect(res.get(ids[100] ?? '')).toEqual({ ok: false, kind: 'fallback' });
+  });
+
+  it('retries an unchanged card until its missing nested reply is hydrated', async () => {
+    makeTempHome();
+    const { vault } = openTestVault();
+    const meta = { scopeId: null, databaseId: DB_ID, isDatabaseRow: true };
+    const first = '00000000-0000-4000-8000-00000000c301';
+    const reply = '00000000-0000-4000-8000-00000000c302';
+    const saved = { [first]: 'Original' };
+    const initial = await fetchCard(nestedReplyDriver(1, [first], saved));
+    applySnapshotToVault(vault, initial, meta);
+    const thread = () => vault.listPageDiscussions(PAGE_ID)[0]?.comments.map((c) => c.markdown);
+    expect(thread()).toEqual(['Original']);
+    expect(vault.hasSyncedComments(PAGE_ID)).toBe(true);
+    const missing = await fetchCard(nestedReplyDriver(2, [first, reply], saved));
+    expect(missing.commentsIncomplete).toBe(true);
+    expect(missing.discussions).toBeUndefined();
+    applySnapshotToVault(vault, missing, meta);
+    const stamp = vault.db.prepare('SELECT synced_at FROM page_comment_sync WHERE page_id = ?');
+    expect(stamp.get(PAGE_ID)?.synced_at).toBe('incomplete');
+    expect(thread()).toEqual(['Original']);
+    expect(vault.hasSyncedComments(PAGE_ID)).toBe(false);
+    expect(vault.listPagesMissingCommentSync({ onlyDbRows: true })).toEqual([{ id: PAGE_ID, isDatabaseRow: true }]);
+    const recovered = nestedReplyDriver(2, [first, reply], { ...saved, [reply]: 'Reply' });
+    expect((await recovered.checkVersions([PAGE_ID])).get(PAGE_ID)).toMatchObject({
+      version: 2,
+      hasDiscussions: false,
+    });
+    const checker = createVersionBatchChecker(recovered, vault, false);
+    const unchanged = () => checker.isUnchanged(vault.getPage(PAGE_ID), PAGE_ID, ROOT_ID);
+    expect(await unchanged()).toBe(false);
+    applySnapshotToVault(vault, await fetchCard(recovered), meta);
+    expect(thread()).toEqual(['Original', 'Reply']);
+    expect(stamp.get(PAGE_ID)?.synced_at).toMatch(/^\d{4}-\d{2}-\d{2}T.*Z$/);
+    expect(vault.listPagesMissingCommentSync()).toEqual([]);
+    expect(await unchanged()).toBe(true);
+    vault.db.prepare('DELETE FROM page_comment_sync WHERE page_id = ?').run(PAGE_ID);
+    applySnapshotToVault(vault, { ...missing, commentsIncomplete: undefined }, meta);
+    expect(await unchanged()).toBe(true);
+  });
+
+  it('preserves saved discussions on omitted comments and excludes child-page discussions', async () => {
+    const parentId = '00000000-0000-4000-8000-00000000c101';
+    const childId = '00000000-0000-4000-8000-00000000c102';
+    const dParent = '00000000-0000-4000-8000-00000000d101';
+    const dChild = '00000000-0000-4000-8000-00000000d102';
+    const cMissing = '00000000-0000-4000-8000-00000000e101';
+    const driver = new SessionDriver({
+      origin: 'https://example.org',
+      timeoutMs: 1000,
+      rateLimitMs: 0,
+      fetchImpl: async () =>
+        jsonResponse({
+          recordMap: {
+            block: {
+              [parentId]: {
+                value: { id: parentId, type: 'page', alive: true, content: [childId], discussions: [dParent] },
+              },
+              [childId]: { value: { id: childId, type: 'page', alive: true, discussions: [dChild] } },
+            },
+            discussion: {
+              [dParent]: { value: { id: dParent, parent_id: parentId, comments: [cMissing], alive: true } },
+              [dChild]: { value: { id: dChild, parent_id: childId, comments: [], alive: true } },
+            },
+            comment: {},
+          },
+          cursor: { stack: [] },
+        }),
+    });
+    const snap = await driver.fetchPage(parentId);
+    expect(snap.discussions).toBeUndefined();
+    const childOnly = await new SessionDriver({
+      origin: 'https://example.org',
+      timeoutMs: 1000,
+      rateLimitMs: 0,
+      fetchImpl: async () =>
+        jsonResponse({
+          recordMap: {
+            block: {
+              [parentId]: { value: { id: parentId, type: 'page', alive: true, content: [childId] } },
+              [childId]: { value: { id: childId, type: 'page', alive: true, discussions: [dChild] } },
+            },
+            discussion: {
+              [dChild]: { value: { id: dChild, parent_id: childId, comments: [], alive: true } },
+            },
+          },
+          cursor: { stack: [] },
+        }),
+    }).fetchPage(parentId);
+    expect(childOnly.discussions).toEqual([]);
+  });
+
+  it('treats role:none discussions as incomplete so saved comments are preserved', async () => {
+    const parentId = '00000000-0000-4000-8000-00000000c201';
+    const dDenied = '00000000-0000-4000-8000-00000000d201';
+    const deniedSnap = await new SessionDriver({
+      origin: 'https://example.org',
+      timeoutMs: 1000,
+      rateLimitMs: 0,
+      fetchImpl: async () =>
+        jsonResponse({
+          recordMap: {
+            block: { [parentId]: { value: { id: parentId, type: 'page', alive: true, discussions: [dDenied] } } },
+            discussion: { [dDenied]: { value: { role: 'none' } } },
+          },
+          cursor: { stack: [] },
+        }),
+    }).fetchPage(parentId);
+    expect(deniedSnap.discussions).toBeUndefined();
+  });
+
+  it('does not transfer child synced-block discussions to a parent page', async () => {
+    const parentId = '00000000-0000-4000-8000-00000000c201';
+    const childId = '00000000-0000-4000-8000-00000000c202';
+    const refBlkId = '00000000-0000-4000-8000-00000000c203';
+    const syncedSrcId = '00000000-0000-4000-8000-00000000c204';
+    const dChild = '00000000-0000-4000-8000-00000000d202';
+    const cChild = '00000000-0000-4000-8000-00000000e202';
+    const transclusionSnap = await new SessionDriver({
+      origin: 'https://example.org',
+      timeoutMs: 1000,
+      rateLimitMs: 0,
+      fetchImpl: async () =>
+        jsonResponse({
+          recordMap: {
+            block: {
+              [parentId]: { value: { id: parentId, type: 'page', alive: true, content: [refBlkId, childId] } },
+              [refBlkId]: {
+                value: {
+                  id: refBlkId,
+                  type: 'transclusion_reference',
+                  alive: true,
+                  format: { transclusion_reference_pointer: { id: syncedSrcId, table: 'block' } },
+                },
+              },
+              [syncedSrcId]: { value: { id: syncedSrcId, type: 'text', alive: true, discussions: [dChild] } },
+              [childId]: { value: { id: childId, type: 'page', alive: true, content: [syncedSrcId] } },
+            },
+            discussion: {
+              [dChild]: { value: { id: dChild, parent_id: syncedSrcId, comments: [cChild], alive: true } },
+            },
+            comment: {
+              [cChild]: { value: { id: cChild, text: [['Child note']], alive: true, created_time: 1000 } },
+            },
+          },
+          cursor: { stack: [] },
+        }),
+    }).fetchPage(parentId);
+    expect(transclusionSnap.discussions).toEqual([]);
   });
 });

@@ -4,11 +4,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type ResolvedConfig, updateProfileDescription } from '../config/loader.js';
 import { formatHostForUrl, isLocalhostHost } from '../config/schema.js';
+import { type UpdateService, updateService } from '../config/updateNotifier.js';
 import type { NotionDriver } from '../drivers/types.js';
 import { runSync } from '../sync/engine.js';
 import { formatApiError } from './apiErrors.js';
 import { tryLaunchBrowserApp } from './appBrowser.js';
 import { BrowserLoginManager } from './browserLogin.js';
+import { isBackendBuildNewer } from './buildVersionCheck.js';
 import { appendUiErrorLog } from './errorLog.js';
 import { BadRequestError, type RouteContext } from './httpUtils.js';
 import { ProfileRuntimeRegistry } from './profileRuntimeRegistry.js';
@@ -21,6 +23,8 @@ export interface UiServerOptions {
   openApp?: boolean;
   driverOverride?: NotionDriver;
   autoSyncIntervalMs?: number;
+  updates?: UpdateService;
+  isBuildNewer?: () => boolean;
 }
 
 export interface StartedUiServer {
@@ -64,9 +68,24 @@ const resolveStaticFile = (clean: string): string | null => {
   return null;
 };
 
+const spaPaths = new Set(['/', '/library', '/sync-map', '/privacy']);
+
+function isSpaPath(pathname: string): boolean {
+  if (spaPaths.has(pathname)) return true;
+  const encoded = /^\/page\/([^/]+)$/.exec(pathname)?.[1];
+  if (!encoded) return false;
+  try {
+    const id = decodeURIComponent(encoded);
+    return id.trim() !== '' && !id.includes('/') && !id.includes('\\') && !id.includes('\0');
+  } catch {
+    return false;
+  }
+}
+
 const serveStatic = (pathname: string, activeLang: 'en' | 'ru', res: http.ServerResponse): void => {
-  const clean = pathname === '/' || pathname.startsWith('/page/') ? 'index.html' : pathname.replace(/^\/+/, '');
-  const resolved = resolveStaticFile(clean);
+  const spa = isSpaPath(pathname);
+  const clean = spa ? 'index.html' : pathname.replace(/^\/+/, '');
+  const resolved = !spa && clean.toLowerCase() === 'index.html' ? null : resolveStaticFile(clean);
   if (!resolved) {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
     res.end(formatApiError(activeLang, 'not_found'));
@@ -95,6 +114,7 @@ const buildRequestContext = (state: {
   serverStartedMs: number;
   autoSyncMinutes: number;
   getNextAutoSyncAt: () => string | null;
+  getUpdateStatus: RouteContext['getUpdateStatus'];
   getPort: () => number;
   getLanguage: () => 'en' | 'ru';
   setLanguage: (lang: 'en' | 'ru') => void;
@@ -140,6 +160,7 @@ const buildRequestContext = (state: {
     serverStartedMs: state.serverStartedMs,
     autoSyncMinutes: state.autoSyncMinutes,
     getNextAutoSyncAt: state.getNextAutoSyncAt,
+    getUpdateStatus: state.getUpdateStatus,
     getPort: state.getPort,
     getLanguage: state.getLanguage,
     setLanguage: state.setLanguage,
@@ -179,6 +200,29 @@ const startAutoSyncTimer = (
   }, intervalMs);
   timer.unref();
   return timer;
+};
+
+const startServerTimers = (updates: UpdateService, ...syncOptions: Parameters<typeof startAutoSyncTimer>) => {
+  void updates.start();
+  const updateTimer = setInterval(() => updates.refresh(), 60_000);
+  updateTimer.unref();
+  const autoSyncTimer = startAutoSyncTimer(...syncOptions);
+  return () => {
+    clearInterval(updateTimer);
+    if (autoSyncTimer) clearInterval(autoSyncTimer);
+  };
+};
+
+const closeUiServer = async (
+  server: http.Server,
+  browserLogin: BrowserLoginManager,
+  registry: ProfileRuntimeRegistry,
+): Promise<void> => {
+  const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+  server.closeIdleConnections();
+  await Promise.allSettled([browserLogin.cancel(), registry.closeAll()]);
+  server.closeAllConnections();
+  await closed;
 };
 
 const bindServer = async (server: http.Server, port: number, host: string): Promise<number> => {
@@ -266,8 +310,8 @@ export async function startUiServer(options: UiServerOptions): Promise<StartedUi
   const intervalMs = options.autoSyncIntervalMs ?? (options.port === 0 ? 0 : 15 * 60 * 1000);
   const shutdownListeners: (() => void)[] = [];
   let closingPromise: Promise<void> | null = null;
-  let autoSyncTimer: NodeJS.Timeout | null = null;
-  let closeFn: () => Promise<void> = async () => undefined;
+  const updates = options.updates ?? updateService;
+  const isBuildNewer = options.isBuildNewer ?? isBackendBuildNewer;
 
   const ctxState = {
     registry,
@@ -276,6 +320,7 @@ export async function startUiServer(options: UiServerOptions): Promise<StartedUi
     serverStartedMs: Date.now(),
     autoSyncMinutes: Math.round(intervalMs / 60_000),
     getNextAutoSyncAt: () => nextAutoSyncAt,
+    getUpdateStatus: () => updates.status(isBuildNewer()),
     getPort: () => boundPort,
     getLanguage: () => activeLang,
     setLanguage: (lang: 'en' | 'ru') => {
@@ -295,20 +340,10 @@ export async function startUiServer(options: UiServerOptions): Promise<StartedUi
     activeLang,
   }));
 
-  closeFn = () => {
+  const closeFn = (): Promise<void> => {
     if (closingPromise) return closingPromise;
-    if (autoSyncTimer) {
-      clearInterval(autoSyncTimer);
-      autoSyncTimer = null;
-    }
-    closingPromise = new Promise<void>((resolve) => {
-      const serverClosed = new Promise<void>((done) => server.close(() => done()));
-      server.closeIdleConnections();
-      void Promise.allSettled([browserLogin.cancel(), registry.closeAll()]).finally(() => {
-        server.closeAllConnections();
-        void serverClosed.finally(resolve);
-      });
-    });
+    stopTimers();
+    closingPromise = closeUiServer(server, browserLogin, registry);
     return closingPromise;
   };
 
@@ -319,7 +354,8 @@ export async function startUiServer(options: UiServerOptions): Promise<StartedUi
     throw err;
   }
   const url = `http://${formatHostForUrl(options.host)}:${boundPort}`;
-  autoSyncTimer = startAutoSyncTimer(
+  const stopTimers = startServerTimers(
+    updates,
     registry,
     intervalMs,
     (iso) => {

@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { apiAction, apiJson, getActiveApiProfile, setActiveApiProfile } from '@web/api/client.ts';
 import { queryClient } from '@web/api/queryClient.ts';
-import { SyncStatusPayloadSchema } from '@web/api/endpointSchemas.ts';
 import {
   type AppStatePayload,
   AppStatePayloadSchema,
@@ -16,32 +15,33 @@ import {
   type WorkspaceNav,
 } from '@web/api/schemas.ts';
 import {
-  clearPersistedNav,
-  loadSavedView,
-  persistPageSelection,
-  restoreSavedPageSearch,
-  saveLastView,
-} from './uiPersistence.ts';
+  type AppRoute,
+  clearNavigation,
+  commitRoute,
+  currentLocation,
+  matchesSkipTarget,
+  type NavigationEntry,
+  pageRoute,
+  restoreDraftHistoryPosition,
+  syncMapNavTarget,
+  viewForPreview,
+} from './appRoute.ts';
+import { loadSavedPrivacyTab, loadSavedRoute } from './uiPersistence.ts';
 import {
   fetchOfflineUrlTarget,
-  isPreservedSearchNav,
-  pushNavHistory,
+  type NavHistoryOptions,
   readInitialDeepLinkParam,
   useOpenResolvedTarget,
 } from './urlDeepLink.ts';
-import { useKeyboardNav, useThemeSync } from './useShellEffects.ts';
+import { useKeyboardNav, useRouteHistory, useThemeSync } from './useShellEffects.ts';
+import { useUpdateStatus } from './useUpdateStatus.ts';
+import { useSyncControlActions } from './useSyncControls.ts';
 import { useSyncPolling } from './useSyncPolling.ts';
 
 export type ActiveView = 'empty' | 'page' | 'library' | 'sync-map' | 'privacy';
-export type SidebarFilter = 'all' | 'favorites' | 'recent' | 'changed' | 'errors';
+export type SidebarFilter = 'all' | 'favorites' | 'recent';
 
-const LAST_PAGE_KEY = 'nv-last-page-id';
 const EMPTY_NAV: WorkspaceNav = { favoriteIds: [], sharedRootIds: [], privateRootIds: [] };
-
-const getInitialPageIdFromUrl = (): string | null => {
-  const m = /^\/page\/([^/]+)/.exec(window.location.pathname);
-  return m?.[1] ? decodeURIComponent(m[1]) : null;
-};
 
 const useVaultCoreState = () => {
   const [appState, setAppState] = useState<AppStatePayload | null>(null);
@@ -51,8 +51,6 @@ const useVaultCoreState = () => {
   const [activeDetail, setActiveDetail] = useState<PageDetailPayload | null>(null);
   const [editing, setEditing] = useState(false);
   const [filter, setFilter] = useState<SidebarFilter>('all');
-  const [navStack, setNavStack] = useState<string[]>([]);
-  const [navIndex, setNavIndex] = useState(-1);
   const [progress, setProgress] = useState<SyncProgress | null>(null);
   const [backgroundSyncs, setBackgroundSyncs] = useState<BackgroundSyncItem[]>([]);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -72,8 +70,6 @@ const useVaultCoreState = () => {
       setActiveDetail,
       setEditing,
       setFilter,
-      setNavStack,
-      setNavIndex,
       setProgress,
       setBackgroundSyncs,
       setSearchOpen,
@@ -95,8 +91,6 @@ const useVaultCoreState = () => {
     activeDetail,
     editing,
     filter,
-    navStack,
-    navIndex,
     progress,
     backgroundSyncs,
     searchOpen,
@@ -114,131 +108,122 @@ const useVaultCoreState = () => {
 
 type VaultSetters = ReturnType<typeof useVaultCoreState>['setters'];
 
-const useSyncControlActions = (
-  setters: VaultSetters,
-  loadStateAndTree: () => Promise<unknown>,
-  showError: (err: unknown) => void,
-) => {
-  const { t } = useTranslation();
-  const startAsyncSync = useCallback(
-    async (force = false) => {
-      try {
-        const res = await apiJson(`/api/sync?async=1${force ? '&force=1' : ''}`, SyncStatusPayloadSchema, {
-          method: 'POST',
-        });
-        setters.setProgress(res.progress);
-        setters.setBackgroundSyncs(res.backgroundSyncs ?? []);
-      } catch (err) {
-        showError(err);
-      }
-    },
-    [setters, showError],
-  );
-  const stopSync = useCallback(async () => {
-    try {
-      await apiAction('/api/sync/cancel', { method: 'POST' });
-      toast.info(t('syncStoppedToast'));
-      await loadStateAndTree();
-    } catch (err) {
-      showError(err);
-    }
-  }, [loadStateAndTree, showError, t]);
-  const stopBackgroundSync = useCallback(
-    async (profileName: string) => {
-      try {
-        const res = await apiJson('/api/sync/cancel', SyncStatusPayloadSchema, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ profile: profileName }),
-        });
-        setters.setBackgroundSyncs(res.backgroundSyncs ?? []);
-        toast.info(t('syncStoppedToast'));
-      } catch (err) {
-        showError(err);
-      }
-    },
-    [setters, showError, t],
-  );
-  return { startAsyncSync, stopSync, stopBackgroundSync };
-};
+type VaultRefs = ReturnType<typeof useVaultRefs>;
 
-const useOpenPageAction = (
+function closePageTools(setters: VaultSetters) {
+  setters.setEditing(false);
+  setters.setDiffOpen(false);
+  setters.setHistoryOpen(false);
+  setters.setSettingsOpen(false);
+}
+
+function startNavigation(setters: VaultSetters, refs: VaultRefs, pendingPage = false) {
+  refs.navGenRef.current += 1;
+  setters.setPageLoading(false);
+  setters.setSearchOpen(false);
+  if (!pendingPage) closePageTools(setters);
+  return refs.navGenRef.current;
+}
+
+function capturePageAction(refs: VaultRefs) {
+  const generation = refs.navGenRef.current;
+  const profile = getActiveApiProfile();
+  const pageId = refs.activePageIdRef.current;
+  const aiView = refs.aiViewRef.current;
+  return () =>
+    refs.navGenRef.current === generation &&
+    getActiveApiProfile() === profile &&
+    refs.activePageIdRef.current === pageId &&
+    refs.aiViewRef.current === aiView;
+}
+
+function openView(
+  route: Extract<AppRoute, { kind: 'view' }>,
   setters: VaultSetters,
-  showError: (err: unknown) => void,
-  navGenRef: React.MutableRefObject<number>,
-  profileGenRef: React.MutableRefObject<number>,
-  navStackRef: React.MutableRefObject<string[]>,
-  navIndexRef: React.MutableRefObject<number>,
-) => {
+  refs: VaultRefs,
+  replace = false,
+  reset = false,
+) {
+  const profile = getActiveApiProfile();
+  if (!profile) return;
+  startNavigation(setters, refs);
+  setters.setActiveDetail(null);
+  setters.setView(route.view);
+  const tab =
+    route.view === 'privacy' ? (currentLocation(profile).entry?.privacyTab ?? loadSavedPrivacyTab(profile)) : undefined;
+  commitRoute(profile, viewForPreview(route, refs.aiViewRef.current), {
+    replace,
+    reset,
+    privacyTab: tab,
+    aiView: refs.aiViewRef.current,
+  });
+}
+
+function openDefault(setters: VaultSetters, refs: VaultRefs, count: number, reset = false) {
+  if (count) return openView({ kind: 'view', view: 'library' }, setters, refs, true, reset);
+  startNavigation(setters, refs);
+  setters.setActiveDetail(null);
+  setters.setView('empty');
+  clearNavigation();
+}
+
+function detailMatches(detail: PageDetailPayload, profile: string, aiView: boolean) {
+  return (!detail.profile || detail.profile === profile) && Boolean(detail.aiView) === aiView;
+}
+
+const useOpenPageAction = (setters: VaultSetters, showError: (err: unknown) => void, refs: VaultRefs) => {
   const { t } = useTranslation();
+  const { navGenRef, aiViewRef, activePageIdRef } = refs;
   return useCallback(
-    async (
-      pageId: string,
-      opts?: {
-        fromHistory?: boolean;
-        seedHistory?: boolean;
-        preserveHistory?: boolean;
-        aiView?: boolean;
-        urlSuffix?: string;
-      },
-    ): Promise<boolean> => {
-      const startProfileGen = profileGenRef.current;
-      const startNavGen = ++navGenRef.current;
-      const expectedProfile = getActiveApiProfile();
+    async (pageId: string, opts: NavHistoryOptions = {}): Promise<boolean> => {
+      const profile = getActiveApiProfile();
+      if (!profile) return false;
+      if (opts.preserveHistory && activePageIdRef.current !== pageId) return false;
+      const generation = startNavigation(setters, refs, true);
+      const current = () => navGenRef.current === generation && getActiveApiProfile() === profile;
+      const aiView = opts.aiView ?? aiViewRef.current;
+      if (aiView !== aiViewRef.current) setters.setPageLoading(true);
       const timer = setTimeout(() => {
-        if (profileGenRef.current === startProfileGen && navGenRef.current === startNavGen) {
-          setters.setPageLoading(true);
-        }
+        if (current()) setters.setPageLoading(true);
       }, 150);
       try {
-        const suffix = opts?.aiView ? '?view=ai' : '';
+        const route = pageRoute(pageId, aiView, opts.urlSuffix);
+        const suffix = aiView ? '?view=ai' : '';
         const detail = await apiJson(`/api/pages/${encodeURIComponent(pageId)}${suffix}`, PageDetailPayloadSchema);
-        if (profileGenRef.current !== startProfileGen || navGenRef.current !== startNavGen) return false;
-        if (expectedProfile && detail.profile && detail.profile !== expectedProfile) {
-          toast.error(t('profileMismatchError'));
-          return false;
+        if (!current()) return false;
+        if (!detailMatches(detail, profile, aiView)) {
+          throw new Error(t('profileMismatchError'));
         }
+        closePageTools(setters);
+        commitRoute(profile, route, {
+          replace: opts.seedHistory ?? opts.preserveHistory,
+          cameFromPrivacy: opts.cameFromPrivacy,
+        });
+        aiViewRef.current = aiView;
         const viewedAt = detail.page.viewedAt ?? new Date().toISOString();
         setters.setActiveDetail(detail);
         setters.setPages((prev) => prev.map((p) => (p.id === pageId ? { ...p, viewedAt } : p)));
-        setters.setEditing(false);
         setters.setView('page');
-        pushNavHistory(pageId, setters, navStackRef, navIndexRef, opts);
-        persistPageSelection(pageId, isPreservedSearchNav(opts));
         return true;
       } catch (err) {
-        if (profileGenRef.current === startProfileGen && navGenRef.current === startNavGen) showError(err);
+        if (current()) showError(err);
         return false;
       } finally {
         clearTimeout(timer);
-        if (profileGenRef.current === startProfileGen && navGenRef.current === startNavGen) {
-          setters.setPageLoading(false);
-        }
+        if (current()) setters.setPageLoading(false);
       }
     },
-    [setters, showError, navGenRef, profileGenRef, navStackRef, navIndexRef, t],
+    [setters, showError, refs, navGenRef, aiViewRef, activePageIdRef, t],
   );
 };
 
-const useVaultActions = (
-  setters: VaultSetters,
-  showError: (err: unknown) => void,
-  refs: {
-    activePageIdRef: React.MutableRefObject<string | null>;
-    aiViewRef: React.MutableRefObject<boolean>;
-    navGenRef: React.MutableRefObject<number>;
-    profileGenRef: React.MutableRefObject<number>;
-    stateSeqRef: React.MutableRefObject<number>;
-    navStackRef: React.MutableRefObject<string[]>;
-    navIndexRef: React.MutableRefObject<number>;
-  },
-) => {
-  const { activePageIdRef, aiViewRef, navGenRef, profileGenRef, stateSeqRef, navStackRef, navIndexRef } = refs;
+const useVaultActions = (setters: VaultSetters, showError: (err: unknown) => void, refs: VaultRefs) => {
+  const { activePageIdRef, aiViewRef, navGenRef, profileGenRef, stateSeqRef } = refs;
   const { i18n } = useTranslation();
   const loadStateAndTree = useCallback(async () => {
     const startProfileGen = profileGenRef.current;
     const seq = ++stateSeqRef.current;
-    const st = await apiJson('/api/state', AppStatePayloadSchema);
+    const st = await apiJson(aiViewRef.current ? '/api/state?view=ai' : '/api/state', AppStatePayloadSchema);
     if (profileGenRef.current !== startProfileGen || stateSeqRef.current !== seq) return { st, pages: [] };
     setActiveApiProfile(st.profile);
     const tree = await apiJson('/api/tree', TreePayloadSchema);
@@ -251,11 +236,10 @@ const useVaultActions = (
     const nextLang = st.language === 'ru' ? 'ru' : 'en';
     if (i18n.language !== nextLang) await i18n.changeLanguage(nextLang);
     document.documentElement.lang = nextLang;
-    if (st.updateAvailable) toast.info(i18n.t('updateAvailableBanner'), { id: 'update-available' });
     return { st, pages: tree.pages };
-  }, [i18n, setters, profileGenRef, stateSeqRef]);
+  }, [i18n, setters, profileGenRef, stateSeqRef, aiViewRef]);
 
-  const openPage = useOpenPageAction(setters, showError, navGenRef, profileGenRef, navStackRef, navIndexRef);
+  const openPage = useOpenPageAction(setters, showError, refs);
 
   const toggleLanguage = useCallback(async () => {
     const startProfileGen = profileGenRef.current;
@@ -280,10 +264,11 @@ const useVaultActions = (
           PageDetailPayloadSchema,
         );
         if (
+          expectedProfile &&
           profileGenRef.current === startProfileGen &&
           navGenRef.current === startNavGen &&
           aiViewRef.current === startAiView &&
-          (!expectedProfile || !refreshed.profile || refreshed.profile === expectedProfile)
+          detailMatches(refreshed, expectedProfile, startAiView)
         ) {
           setters.setActiveDetail(refreshed);
         }
@@ -294,150 +279,139 @@ const useVaultActions = (
   }, [i18n, loadStateAndTree, activePageIdRef, aiViewRef, navGenRef, profileGenRef, setters, showError]);
 
   const syncActions = useSyncControlActions(setters, loadStateAndTree, showError);
-  const openResolvedTarget = useOpenResolvedTarget({ ...refs, loadStateAndTree, openPage, showError });
-  return { loadStateAndTree, openPage, openResolvedTarget, toggleLanguage, ...syncActions };
+  const resetAfterProfileSwitch = useResetAfterSwitch(setters, loadStateAndTree, refs);
+  const openResolvedTarget = useOpenResolvedTarget({ resetAfterProfileSwitch, openPage, aiViewRef, showError });
+  return { loadStateAndTree, openPage, openResolvedTarget, resetAfterProfileSwitch, toggleLanguage, ...syncActions };
 };
 
-const tryBootDeepLink = async (
-  actions: ReturnType<typeof useVaultActions>,
-  notifyMissing: () => void,
-): Promise<boolean> => {
-  const deepUrl = readInitialDeepLinkParam();
-  if (!deepUrl) return false;
-  const hit = await fetchOfflineUrlTarget(deepUrl);
-  if (hit && (await actions.openResolvedTarget(hit, { seedHistory: true }))) return true;
-  notifyMissing();
-  window.history.replaceState({}, '', '/');
-  return false;
-};
+type VaultActions = ReturnType<typeof useVaultActions>;
+
+function hasAiPreview(route: AppRoute, entry: ReturnType<typeof currentLocation>['entry']) {
+  return entry?.aiView === true || ('search' in route && new URLSearchParams(route.search).get('view') === 'ai');
+}
+
+async function restoreLocation(
+  setters: VaultSetters,
+  actions: VaultActions,
+  refs: VaultRefs,
+  boot: boolean,
+  draftEntry?: NavigationEntry,
+) {
+  const profile = getActiveApiProfile();
+  if (!profile) return;
+  const { route: explicit, entry, rejected } = currentLocation(profile);
+  const saved = boot && !rejected && window.location.pathname === '/' ? loadSavedRoute(profile) : null;
+  const route = explicit ?? saved;
+  const count = refs.pagesCountRef.current;
+  if (!route) return openDefault(setters, refs, count, rejected);
+  const aiView = refs.aiViewRef.current || hasAiPreview(route, entry);
+  if (route.kind === 'view') {
+    refs.aiViewRef.current = aiView;
+    openView(route, setters, refs, true);
+    return;
+  }
+  if (!draftEntry) setters.setActiveDetail(null);
+  const pending = actions.openPage(route.id, {
+    seedHistory: true,
+    aiView,
+    urlSuffix: (route.search ?? '') + (route.hash ?? ''),
+  });
+  const generation = refs.navGenRef.current;
+  if ((await pending) || generation !== refs.navGenRef.current) return;
+  if (draftEntry) refs.skipPopTargetRef.current = restoreDraftHistoryPosition(profile, draftEntry);
+  else openDefault(setters, refs, count);
+}
 
 const useBootEffect = (
   setters: VaultSetters,
-  actions: ReturnType<typeof useVaultActions>,
+  actions: VaultActions,
+  refs: VaultRefs,
   showError: (err: unknown) => void,
+  draftEntry?: NavigationEntry,
 ) => {
   const { t } = useTranslation();
   const runBoot = useCallback(() => {
     setters.setBootLoading(true);
     setters.setBootError(null);
+    const generation = refs.navGenRef.current;
     void actions
       .loadStateAndTree()
-      .then(async ({ pages: loaded }) => {
-        if (await tryBootDeepLink(actions, () => toast.error(t('notionUrlNotFoundOffline')))) return;
-        const urlId = getInitialPageIdFromUrl();
-        const savedId = localStorage.getItem(LAST_PAGE_KEY);
-        const savedView = loadSavedView();
-        const match = (id: string | null) => (id && loaded.some((p) => p.id === id) ? id : null);
-        if (urlId) {
-          if (await actions.openPage(urlId, { seedHistory: true })) return;
-          window.history.replaceState({}, '', '/');
+      .then(async ({ pages }) => {
+        if (generation !== refs.navGenRef.current) return;
+        refs.pagesCountRef.current = pages.length;
+        const deepUrl = readInitialDeepLinkParam();
+        if (deepUrl) {
+          const hit = await fetchOfflineUrlTarget(deepUrl);
+          if (generation !== refs.navGenRef.current) return;
+          if (hit && (await actions.openResolvedTarget(hit, { seedHistory: true }))) return;
+          toast.error(t('notionUrlNotFoundOffline'));
         }
-        if (loaded.length > 0 && (savedView === 'library' || savedView === 'privacy' || savedView === 'sync-map')) {
-          setters.setView(savedView);
-          return;
-        }
-        const targetId = match(savedId);
-        if (targetId) {
-          restoreSavedPageSearch(targetId);
-          if (await actions.openPage(targetId, { seedHistory: true })) return;
-        }
-        setters.setView(loaded.length > 0 ? 'library' : 'empty');
+        await restoreLocation(setters, actions, refs, true);
       })
       .catch((err: unknown) => {
         setters.setBootError(err instanceof Error ? err.message : String(err));
         showError(err);
       })
       .finally(() => setters.setBootLoading(false));
-  }, [actions, setters, showError, t]);
+  }, [actions, setters, refs, showError, t]);
   const bootedRef = useRef(false);
   useEffect(() => {
     if (bootedRef.current) return;
     bootedRef.current = true;
     runBoot();
   }, [runBoot]);
-  return runBoot;
-};
-
-const usePopstateNav = (
-  setters: VaultSetters,
-  pagesCountRef: React.MutableRefObject<number>,
-  openPage: ReturnType<typeof useVaultActions>['openPage'],
-  navStackRef: React.MutableRefObject<string[]>,
-  navIndexRef: React.MutableRefObject<number>,
-) => {
   useEffect(() => {
     const onPop = () => {
-      const pageId = getInitialPageIdFromUrl();
-      if (!pageId) {
-        setters.setEditing(false);
-        setters.setView(pagesCountRef.current > 0 ? 'library' : 'empty');
-        return;
-      }
-      const existingIdx = navStackRef.current.indexOf(pageId);
-      if (existingIdx !== -1) {
-        navIndexRef.current = existingIdx;
-        setters.setNavIndex(existingIdx);
-      }
-      void openPage(pageId, { fromHistory: true });
+      const skip = refs.skipPopTargetRef.current;
+      refs.skipPopTargetRef.current = null;
+      if (matchesSkipTarget(getActiveApiProfile() ?? '', skip)) return;
+      void restoreLocation(setters, actions, refs, false, draftEntry);
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
-  }, [openPage, setters, pagesCountRef, navStackRef, navIndexRef]);
+  }, [setters, actions, refs, draftEntry]);
+  return runBoot;
 };
 
 const useResetAfterSwitch = (
   setters: VaultSetters,
-  loadStateAndTree: ReturnType<typeof useVaultActions>['loadStateAndTree'],
-  refs: {
-    profileGenRef: React.MutableRefObject<number>;
-    navGenRef: React.MutableRefObject<number>;
-    lastSeenFinishedRef: React.MutableRefObject<string>;
-    navStackRef: React.MutableRefObject<string[]>;
-    navIndexRef: React.MutableRefObject<number>;
-  },
+  loadStateAndTree: () => Promise<{ pages: PageSummary[] }>,
+  refs: VaultRefs,
 ) =>
   useCallback(async () => {
-    refs.profileGenRef.current += 1;
-    refs.navGenRef.current += 1;
+    const profileGeneration = ++refs.profileGenRef.current;
     refs.lastSeenFinishedRef.current = '';
-    refs.navStackRef.current = [];
-    refs.navIndexRef.current = -1;
+    refs.aiViewRef.current = false;
+    startNavigation(setters, refs);
     setActiveApiProfile(null);
+    setters.setActiveDetail(null);
+    setters.setFilter('all');
+    setters.setView('empty');
     await queryClient.cancelQueries();
     queryClient.clear();
     toast.dismiss();
-    localStorage.removeItem(LAST_PAGE_KEY);
-    clearPersistedNav();
-    setters.setActiveDetail(null);
-    setters.setEditing(false);
-    setters.setDiffOpen(false);
-    setters.setHistoryOpen(false);
-    setters.setSearchOpen(false);
-    setters.setNavStack([]);
-    setters.setNavIndex(-1);
-    setters.setFilter('all');
-    const { pages: nextPages } = await loadStateAndTree();
-    window.history.replaceState({}, '', '/');
-    setters.setView(nextPages.length > 0 ? 'library' : 'empty');
-    if (nextPages.length === 0) setters.setSettingsOpen(true);
+    const { pages } = await loadStateAndTree();
+    if (profileGeneration !== refs.profileGenRef.current) return;
+    openDefault(setters, refs, pages.length, true);
+    if (!pages.length) setters.setSettingsOpen(true);
   }, [loadStateAndTree, setters, refs]);
 
 const useVaultRefs = () => ({
   activePageIdRef: useRef<string | null>(null),
-  aiViewRef: useRef(false),
+  aiViewRef: useRef(new URLSearchParams(window.location.search).get('view') === 'ai'),
   viewRef: useRef<string>('empty'),
   pagesCountRef: useRef(0),
   navGenRef: useRef(0),
   profileGenRef: useRef(0),
   stateSeqRef: useRef(0),
   lastSeenFinishedRef: useRef(''),
-  navStackRef: useRef<string[]>([]),
-  navIndexRef: useRef(-1),
+  skipPopTargetRef: useRef<{ session: string; index: number } | null>(null),
 });
 
 export function useVaultApp() {
   const { t } = useTranslation();
   const state = useVaultCoreState();
+  const updateStatus = useUpdateStatus(state.appState?.updateStatus);
   const { setters } = state;
   const { dark, toggleTheme } = useThemeSync();
   const refs = useVaultRefs();
@@ -457,20 +431,24 @@ export function useVaultApp() {
   );
 
   const actions = useVaultActions(setters, showError, refs);
-  const navigateHistory = useCallback(
-    (delta: -1 | 1) => {
-      const nextIdx = refs.navIndexRef.current + delta;
-      const targetId = refs.navStackRef.current[nextIdx];
-      if (!targetId) return;
-      refs.navIndexRef.current = nextIdx;
-      setters.setNavIndex(nextIdx);
-      void actions.openPage(targetId, { fromHistory: true, aiView: refs.aiViewRef.current });
-    },
-    [setters, actions.openPage, refs],
+  const history = useRouteHistory(refs.navGenRef, setters.setPageLoading);
+  const refreshDetail = (next: PageDetailPayload) => {
+    const profile = getActiveApiProfile();
+    if (
+      profile &&
+      next.page.id === refs.activePageIdRef.current &&
+      detailMatches(next, profile, refs.aiViewRef.current)
+    ) {
+      setters.setActiveDetail(next);
+    }
+  };
+  const retryBoot = useBootEffect(
+    setters,
+    actions,
+    refs,
+    showError,
+    state.editing ? (history.entry ?? undefined) : undefined,
   );
-
-  const retryBoot = useBootEffect(setters, actions, showError);
-  usePopstateNav(setters, refs.pagesCountRef, actions.openPage, refs.navStackRef, refs.navIndexRef);
   useSyncPolling({
     activeRunning: Boolean(state.progress?.running),
     hasBackgroundSyncs: state.backgroundSyncs.length > 0,
@@ -481,38 +459,35 @@ export function useVaultApp() {
     navGenRef: refs.navGenRef,
     profileGenRef: refs.profileGenRef,
     lastSeenFinishedRef: refs.lastSeenFinishedRef,
+    setAppState: setters.setAppState,
+    stateSeqRef: refs.stateSeqRef,
     setProgress: setters.setProgress,
     setBackgroundSyncs: setters.setBackgroundSyncs,
     setSyncTick: setters.setSyncTick,
-    setActiveDetail: setters.setActiveDetail,
+    setActiveDetail: refreshDetail,
     loadStateAndTree: actions.loadStateAndTree,
     showError,
   });
-  useKeyboardNav(setters.setSearchOpen, navigateHistory);
-  const resetAfterProfileSwitch = useResetAfterSwitch(setters, actions.loadStateAndTree, refs);
+  useKeyboardNav(setters.setSearchOpen, history.navigateHistory);
 
-  const openTopView = (next: 'library' | 'sync-map' | 'privacy') => {
-    refs.navGenRef.current += 1;
-    state.setEditing(false);
-    saveLastView(next);
-    if (window.location.pathname !== '/') window.history.replaceState({}, '', '/');
-    state.setView(next);
-  };
+  const openTopView = (view: 'library' | 'privacy') => openView({ kind: 'view', view }, setters, refs, false);
+  const openSyncMap = (tab?: 'errors' | 'changed') =>
+    (({ route, replace }) => openView(route, setters, refs, replace))(syncMapNavTarget(state.view, history.entry, tab));
 
   return {
     ...state,
     ...actions,
-    aiViewRef: refs.aiViewRef,
+    ...history,
+    capturePageAction: () => capturePageAction(refs),
+    updateStatus,
+    setActiveDetail: refreshDetail,
+    aiView: state.activeDetail?.aiView ?? refs.aiViewRef.current,
     retryBoot,
     dark,
     toggleTheme,
-    canGoBack: state.navIndex > 0,
-    canGoForward: state.navIndex >= 0 && state.navIndex < state.navStack.length - 1,
-    navigateHistory,
     openLibrary: () => openTopView('library'),
-    openSyncMap: () => openTopView('sync-map'),
+    openSyncMap,
     openPrivacy: () => openTopView('privacy'),
     showError,
-    resetAfterProfileSwitch,
   };
 }

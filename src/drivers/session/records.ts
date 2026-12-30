@@ -42,6 +42,9 @@ const mergeCollectionViews = (target: NotionRecordMap, incomingViews: Record<str
   }
 };
 
+const isAvailableMetaRecord = (val: unknown): val is Record<string, unknown> =>
+  isPlainRecord(val) && val.role !== 'none' && typeof val.id === 'string' && val.id.trim() !== '';
+
 const mergeDiscussionTables = (
   target: NotionRecordMap,
   incoming: { discussion?: Record<string, unknown>; comment?: Record<string, unknown> } | undefined,
@@ -50,11 +53,11 @@ const mergeDiscussionTables = (
   target.comment ??= {};
   for (const [id, raw] of Object.entries(incoming?.discussion ?? {})) {
     const val = unwrapRecord(raw);
-    if (isPlainRecord(val)) target.discussion[normalizeNotionId(id) ?? id] = val;
+    if (isAvailableMetaRecord(val)) target.discussion[normalizeNotionId(id) ?? id] = val;
   }
   for (const [id, raw] of Object.entries(incoming?.comment ?? {})) {
     const val = unwrapRecord(raw);
-    if (isPlainRecord(val)) target.comment[normalizeNotionId(id) ?? id] = val;
+    if (isAvailableMetaRecord(val)) target.comment[normalizeNotionId(id) ?? id] = val;
   }
 };
 
@@ -85,6 +88,13 @@ export const mergeRecordMap = (
 const isRoleNoneEnvelope = (raw: unknown): boolean => {
   const val = unwrapRecord(raw);
   return isPlainRecord(val) && val.role === 'none' && !isBlockRecord(val);
+};
+
+export const absorbDeniedTableIds = (incoming: Record<string, unknown> | undefined, deniedIds: Set<string>): void => {
+  for (const [id, raw] of Object.entries(incoming ?? {})) {
+    const val = unwrapRecord(raw);
+    if (isPlainRecord(val) && val.role === 'none') deniedIds.add(normalizeNotionId(id) ?? id);
+  }
 };
 
 export const absorbDeniedBlockIds = (
@@ -146,16 +156,21 @@ const enqueueBlockChildren = (
   map: NotionRecordMap,
   visited: Set<string>,
   stack: NotionBlockRecord[],
+  followTransclusion: boolean,
 ): void => {
   const isRoot = (normalizeNotionId(block.id) ?? block.id) === rootKey;
   if (!isRoot && (block.type === 'page' || block.type === 'collection_view_page')) return;
   for (const rawChild of block.content ?? []) pushIfUnvisited(rawChild, map, visited, stack);
-  if (block.type !== 'transclusion_reference') return;
+  if (!followTransclusion || block.type !== 'transclusion_reference') return;
   const rawPtr = block.format?.transclusion_reference_pointer ?? block.format?.synced_block_pointer;
   pushIfUnvisited(extractPointerId(rawPtr), map, visited, stack);
 };
 
-export const collectReachableBlocks = (rootId: string, map: NotionRecordMap): NotionBlockRecord[] => {
+const collectBlocksFromRoot = (
+  rootId: string,
+  map: NotionRecordMap,
+  followTransclusion: boolean,
+): NotionBlockRecord[] => {
   const rootKey = normalizeNotionId(rootId) ?? rootId;
   const root = map.block[rootKey];
   if (!root) return [];
@@ -166,10 +181,16 @@ export const collectReachableBlocks = (rootId: string, map: NotionRecordMap): No
     const block = stack.pop();
     if (!block) continue;
     out.push(block);
-    enqueueBlockChildren(block, rootKey, map, visited, stack);
+    enqueueBlockChildren(block, rootKey, map, visited, stack, followTransclusion);
   }
   return out;
 };
+
+export const collectReachableBlocks = (rootId: string, map: NotionRecordMap): NotionBlockRecord[] =>
+  collectBlocksFromRoot(rootId, map, true);
+
+export const collectOwnedBlocks = (rootId: string, map: NotionRecordMap): NotionBlockRecord[] =>
+  collectBlocksFromRoot(rootId, map, false);
 
 export const collectMissingNestedBlockIds = (rootId: string, map: NotionRecordMap): string[] => {
   const rootKey = normalizeNotionId(rootId) ?? rootId;

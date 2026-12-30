@@ -1,11 +1,14 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
-import { resolveHumanAssetPath } from '../assets/paths.js';
+import { resolveHumanAssetPath, resolvePublicAssetPath } from '../assets/paths.js';
 import type { ResolvedConfig } from '../config/loader.js';
+import type { RateLimiter } from '../drivers/rateLimiter.js';
 import type { NotionDriver, RemoteAssetRef } from '../drivers/types.js';
 import type { VaultStore } from '../storage/vaultStore.js';
 import type { AssetRecord } from '../storage/vaultTypes.js';
 import { syncPendingAssets } from './assetSync.js';
 import { createDriverForServer, resolveServerNameForPage } from './driverFactory.js';
+import type { SyncProgressTracker } from './progress.js';
 
 const inFlightAssets = new Map<string, Promise<void>>();
 
@@ -13,6 +16,7 @@ const resolveAssetRefForRetry = async (
   driver: NotionDriver,
   vault: VaultStore,
   asset: AssetRecord,
+  signal?: AbortSignal,
 ): Promise<RemoteAssetRef> => {
   if (asset.blockId) {
     return {
@@ -24,7 +28,7 @@ const resolveAssetRefForRetry = async (
     };
   }
   try {
-    const snap = await driver.fetchPage(asset.pageId);
+    const snap = await driver.fetchPage(asset.pageId, signal);
     const exact = snap.assets.find((item) => item.id === asset.id);
     if (exact) {
       vault.setAssetBlockId(asset.id, exact.blockId);
@@ -52,10 +56,12 @@ export async function ensureAssetDownloaded(
   config: ResolvedConfig,
   assetId: string,
   driverOverride?: NotionDriver,
+  publicOnly = false,
 ): Promise<AssetRecord | undefined> {
   const existing = vault.getAsset(assetId);
   if (!existing) return undefined;
-  if (existing.status === 'saved' && resolveHumanAssetPath(existing, config.paths) !== null) return existing;
+  const resolvePath = publicOnly ? resolvePublicAssetPath : resolveHumanAssetPath;
+  if (existing.status === 'saved' && resolvePath(existing, config.paths) !== null) return existing;
   const inflightKey = `${vault.filePath}\0${assetId}`;
   const inflight = inFlightAssets.get(inflightKey);
   if (inflight) {
@@ -66,7 +72,7 @@ export async function ensureAssetDownloaded(
     const serverName = resolveServerNameForPage(vault, existing.pageId);
     const driver = driverOverride ?? createDriverForServer(config, serverName);
     const ref = await resolveAssetRefForRetry(driver, vault, existing);
-    await syncPendingAssets(driver, vault, config, { pendingRefs: [ref] });
+    await syncPendingAssets(driver, vault, config, { pendingRefs: [ref], serverName, publicOnly });
   })();
   inFlightAssets.set(inflightKey, job);
   try {
@@ -88,10 +94,76 @@ const groupAssetsByServer = (vault: VaultStore, targets: readonly AssetRecord[])
   return grouped;
 };
 
+export interface RetryPendingAssetsOptions {
+  signal?: AbortSignal;
+  progress?: SyncProgressTracker;
+  fetchImpl?: typeof fetch;
+  limiter?: RateLimiter;
+}
+
+const collectRetryRefs = async (
+  driver: NotionDriver,
+  vault: VaultStore,
+  group: readonly AssetRecord[],
+  signal?: AbortSignal,
+): Promise<RemoteAssetRef[]> => {
+  const refs: RemoteAssetRef[] = [];
+  for (const asset of group) {
+    if (signal?.aborted) break;
+    refs.push(await resolveAssetRefForRetry(driver, vault, asset, signal));
+  }
+  return refs;
+};
+
+interface RetryCounters {
+  attempted: number;
+  saved: number;
+  errors: number;
+}
+
+const runAssetRetryGroup = async (
+  vault: VaultStore,
+  config: ResolvedConfig,
+  serverKey: string,
+  group: readonly AssetRecord[],
+  driverOverride: NotionDriver | undefined,
+  opts: RetryPendingAssetsOptions,
+  counters: RetryCounters,
+): Promise<void> => {
+  const driver = driverOverride ?? createDriverForServer(config, serverKey || undefined);
+  const refs = await collectRetryRefs(driver, vault, group, opts.signal);
+  if (opts.signal?.aborted) return;
+  await syncPendingAssets(driver, vault, config, {
+    pendingRefs: refs,
+    signal: opts.signal,
+    serverName: serverKey || undefined,
+    fetchImpl: opts.fetchImpl,
+    limiter: opts.limiter,
+    onError: (detail, meta) => {
+      if (meta?.assetId) opts.progress?.recordIssue({ source: 'asset', ...meta, message: detail });
+      else opts.progress?.addRecentError(detail);
+    },
+    onProgress: (ref, outcome) => {
+      counters.attempted += 1;
+      opts.progress?.setCurrent(ref.blockId, ref.originalName);
+      if (outcome === 'saved') {
+        counters.saved += 1;
+        opts.progress?.markOutcome('synced');
+      } else if (outcome === 'error') {
+        counters.errors += 1;
+        opts.progress?.markOutcome('error');
+      } else {
+        opts.progress?.markOutcome('skipped');
+      }
+    },
+  });
+};
+
 export async function retryPendingAssets(
   vault: VaultStore,
   config: ResolvedConfig,
   driverOverride?: NotionDriver,
+  opts: RetryPendingAssetsOptions = {},
 ): Promise<{ attempted: number; saved: number; errors: number }> {
   const missingSaved = vault.listAllAssets('saved').filter((a) => {
     const fp = resolveHumanAssetPath(a, config.paths);
@@ -99,12 +171,15 @@ export async function retryPendingAssets(
   });
   const targets = [...vault.listAllAssets('pending'), ...vault.listAllAssets('error'), ...missingSaved];
   if (targets.length === 0) return { attempted: 0, saved: 0, errors: 0 };
-  for (const [serverKey, group] of groupAssetsByServer(vault, targets)) {
-    const driver = driverOverride ?? createDriverForServer(config, serverKey || undefined);
-    const refs: RemoteAssetRef[] = [];
-    for (const asset of group) refs.push(await resolveAssetRefForRetry(driver, vault, asset));
-    await syncPendingAssets(driver, vault, config, { pendingRefs: refs });
+  const counters: RetryCounters = { attempted: 0, saved: 0, errors: 0 };
+  opts.progress?.start(randomUUID(), 'assets', targets.length);
+  try {
+    for (const [serverKey, group] of groupAssetsByServer(vault, targets)) {
+      if (opts.signal?.aborted) break;
+      await runAssetRetryGroup(vault, config, serverKey, group, driverOverride, opts, counters);
+    }
+  } finally {
+    opts.progress?.finish();
   }
-  const saved = targets.filter((asset) => vault.getAsset(asset.id)?.status === 'saved').length;
-  return { attempted: targets.length, saved, errors: targets.length - saved };
+  return counters;
 }

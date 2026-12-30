@@ -9,7 +9,9 @@ import {
   readStr,
   type SqlRow,
 } from './rowParsers.js';
+import { aggregateSyncDbRowTargets, type SyncDbRowTarget } from './vaultMeta.js';
 import { getPageSummaryRecord } from './vaultPages.js';
+import { hasStorageTable } from './vaultPrivacy.js';
 import type {
   DatabaseRecord,
   LinkTargetStatus,
@@ -57,20 +59,29 @@ export function isPageEffectivelyExcluded(db: DatabaseSync, pageId: string, igno
   return false;
 }
 
+const parseRun = (row: SqlRow): SyncRunRecord => ({
+  id: readStr(row, 'id'),
+  startedAt: readStr(row, 'started_at'),
+  finishedAt: readOptStr(row, 'finished_at'),
+  mode: readStr(row, 'mode'),
+  syncedCount: readNum(row, 'synced_count'),
+  skippedCount: readNum(row, 'skipped_count'),
+  divergedCount: readNum(row, 'diverged_count'),
+  errorCount: readNum(row, 'error_count'),
+});
+
 export function listSyncRunRecords(db: DatabaseSync, limit = 20): SyncRunRecord[] {
-  return db
-    .prepare('SELECT * FROM sync_runs ORDER BY started_at DESC LIMIT ?')
-    .all(limit)
-    .map((row) => ({
-      id: readStr(row, 'id'),
-      startedAt: readStr(row, 'started_at'),
-      finishedAt: readOptStr(row, 'finished_at'),
-      mode: readStr(row, 'mode'),
-      syncedCount: readNum(row, 'synced_count'),
-      skippedCount: readNum(row, 'skipped_count'),
-      divergedCount: readNum(row, 'diverged_count'),
-      errorCount: readNum(row, 'error_count'),
-    }));
+  return db.prepare('SELECT * FROM sync_runs ORDER BY started_at DESC, id DESC LIMIT ?').all(limit).map(parseRun);
+}
+
+export function getLastCompletedScopeRun(db: DatabaseSync): SyncRunRecord | null {
+  const row = db
+    .prepare(
+      `SELECT * FROM sync_runs WHERE mode = 'scope' AND finished_at IS NOT NULL
+     ORDER BY finished_at DESC, started_at DESC, id DESC LIMIT 1`,
+    )
+    .get();
+  return row ? parseRun(row) : null;
 }
 
 const mapLinkStatus = (syncStatus: string): LinkTargetStatus['status'] => {
@@ -187,26 +198,25 @@ export function listDatabasesForHostPage(db: DatabaseSync, hostPageId: string): 
     .map((row) => mapHostDatabase(row, hostPageId));
 }
 
-export function listDatabaseRowIdsForHostPage(
-  db: DatabaseSync,
-  hostPageId: string,
-): { pageId: string; databaseId: string; remoteEditedAt: string | null }[] {
-  return db
+export function listDatabaseRowIdsForHostPage(db: DatabaseSync, hostPageId: string): SyncDbRowTarget[] {
+  const withFlags = hasStorageTable(db, 'database_row_flags');
+  const flagCols = withFlags ? ', f.has_body_content, f.has_discussions' : '';
+  const flagJoin = withFlags
+    ? 'LEFT JOIN database_row_flags f ON f.database_id = r.database_id AND f.row_id = r.id'
+    : '';
+  const rows = db
     .prepare(
-      `SELECT DISTINCT r.page_id, r.database_id, r.remote_edited_at
+      `SELECT r.page_id, r.database_id, r.remote_edited_at${flagCols}
        FROM database_rows r
+       ${flagJoin}
        WHERE r.database_id IN (
          SELECT id FROM databases WHERE page_id = ?
          UNION
          SELECT database_id FROM page_databases WHERE page_id = ?
        )`,
     )
-    .all(hostPageId, hostPageId)
-    .map((row) => ({
-      pageId: readStr(row, 'page_id'),
-      databaseId: readStr(row, 'database_id'),
-      remoteEditedAt: readOptStr(row, 'remote_edited_at'),
-    }));
+    .all(hostPageId, hostPageId);
+  return aggregateSyncDbRowTargets(rows);
 }
 
 const EMPTY_NAV: WorkspaceNavMeta = { favoriteIds: [], sharedRootIds: [], privateRootIds: [] };

@@ -5,10 +5,7 @@ import { decodeMarkdownDestination } from '../markdown/index.js';
 import { readStr } from '../storage/rowParsers.js';
 import { getAssetRecord, listPageAssets } from '../storage/vaultMeta.js';
 import type { AssetRecord } from '../storage/vaultTypes.js';
-import type { ConfirmedLiteralSecret } from './detector.js';
 import { isAssetEffectivelySecretDb } from './policy.js';
-import type { PersonReplacementTerm } from './personRedaction.js';
-import { redactPlainValue } from './redactor.js';
 
 export interface AgentAssetView {
   id: string;
@@ -74,32 +71,15 @@ export interface AgentAssetViewOptions {
   isSecret: boolean;
   origin: string;
   paths: Pick<ProfilePaths, 'publicAssetsDir'>;
-  confirmedValues?: readonly ConfirmedLiteralSecret[];
-  allowedFingerprints?: ReadonlySet<string>;
-  phrases?: readonly string[];
-  hiddenUserTerms?: readonly string[];
-  hiddenPersonTerms?: readonly PersonReplacementTerm[];
+  redactName: (asset: AssetRecord) => string;
 }
-
-const formatSafeAssetName = (opts: AgentAssetViewOptions, isSecret: boolean): string => {
-  if (isSecret) return '[REDACTED FILE]';
-  if (!opts.confirmedValues || !opts.allowedFingerprints) return opts.asset.originalName;
-  return redactPlainValue(
-    opts.asset.originalName,
-    opts.confirmedValues,
-    opts.allowedFingerprints,
-    opts.phrases,
-    opts.hiddenUserTerms,
-    opts.hiddenPersonTerms,
-  );
-};
 
 export function toAgentAssetView(opts: AgentAssetViewOptions): AgentAssetView {
   const { isSecret } = opts;
   return {
     id: opts.asset.id,
     pageId: opts.asset.pageId,
-    originalName: formatSafeAssetName(opts, isSecret),
+    originalName: isSecret ? '[REDACTED FILE]' : opts.redactName(opts.asset),
     mime: isSecret ? null : opts.asset.mime,
     ext: isSecret ? null : opts.asset.ext,
     sha256: isSecret ? null : opts.asset.sha256,

@@ -2,9 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { z } from 'zod';
-
-const PackageVersionSchema = z.object({ version: z.string().min(1) });
+import { packageMeta } from '../config/updateNotifier.js';
 
 const UI_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DIST_ROOT = path.resolve(UI_DIR, '..');
@@ -74,8 +72,7 @@ export function isBackendBuildNewer(): boolean {
 
 const readAppVersion = (): string => {
   try {
-    const raw: unknown = JSON.parse(fs.readFileSync(PKG_JSON_PATH, 'utf8'));
-    return PackageVersionSchema.parse(raw).version;
+    return packageMeta().version;
   } catch {
     return '0.0.0';
   }

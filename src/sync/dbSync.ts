@@ -23,17 +23,18 @@ const shouldFetchDbRowPage = (dbDepth: DbDepth, dbDays: number, editedAt: string
 };
 
 const needsCardPageFetch = (
-  row: { pageId: string; hasBodyContent?: boolean; hasDiscussions?: boolean },
+  row: { pageId: string; hasBodyContent?: boolean | null; hasDiscussions?: boolean | null },
   existingSyncedRowPageIds: ReadonlySet<string>,
-): boolean => row.hasBodyContent !== false || Boolean(row.hasDiscussions) || existingSyncedRowPageIds.has(row.pageId);
+): boolean =>
+  !(row.hasBodyContent === false && row.hasDiscussions === false) || existingSyncedRowPageIds.has(row.pageId);
 
 export const selectAutoRowPageIds = (
   rows: readonly {
     pageId: string;
     databaseId: string;
     remoteEditedAt: string | null;
-    hasDiscussions?: boolean;
-    hasBodyContent?: boolean;
+    hasDiscussions?: boolean | null;
+    hasBodyContent?: boolean | null;
   }[],
   existingSyncedRowPageIds: ReadonlySet<string>,
   scope: Pick<ScopeRecord, 'dbDepth' | 'dbDays'>,
@@ -64,7 +65,7 @@ export interface SyncDatabasesInput {
   dbs: readonly RemoteDatabaseRef[];
   scope: Pick<ScopeRecord, 'id' | 'dbDepth' | 'dbDays'>;
   signal?: AbortSignal;
-  onError?: (detail: string) => void;
+  onError?: (detail: string, databaseId: string) => void;
   onProgress?: (detail: string) => void;
   paths?: Pick<ProfilePaths, 'publicAssetsDir' | 'privateAssetsDir'>;
   uiOpts?: { uiHost: string; uiPort: number };
@@ -195,32 +196,83 @@ const saveFallbackDatabase = (vault: VaultStore, hostPageId: string, ref: Remote
   });
 };
 
+const mergeOptionalFlag = (prev: boolean | null | undefined, next: boolean | null | undefined): boolean | null => {
+  if (prev === true || next === true) return true;
+  if (prev === false && next === false) return false;
+  return null;
+};
+
+const aggregateRowTargetsByPage = (
+  databaseId: string,
+  rows: readonly {
+    pageId: string;
+    remoteEditedAt: string | null;
+    hasDiscussions?: boolean | null;
+    hasBodyContent?: boolean | null;
+  }[],
+): {
+  pageId: string;
+  databaseId: string;
+  remoteEditedAt: string | null;
+  hasDiscussions: boolean | null;
+  hasBodyContent: boolean | null;
+}[] => {
+  const byPage = new Map<
+    string,
+    {
+      pageId: string;
+      databaseId: string;
+      remoteEditedAt: string | null;
+      hasDiscussions: boolean | null;
+      hasBodyContent: boolean | null;
+    }
+  >();
+  for (const row of rows) {
+    const prev = byPage.get(row.pageId);
+    if (!prev) {
+      byPage.set(row.pageId, {
+        pageId: row.pageId,
+        databaseId,
+        remoteEditedAt: row.remoteEditedAt,
+        hasDiscussions: row.hasDiscussions ?? null,
+        hasBodyContent: row.hasBodyContent ?? null,
+      });
+      continue;
+    }
+    const newerEdit =
+      prev.remoteEditedAt && row.remoteEditedAt
+        ? prev.remoteEditedAt >= row.remoteEditedAt
+          ? prev.remoteEditedAt
+          : row.remoteEditedAt
+        : (prev.remoteEditedAt ?? row.remoteEditedAt);
+    byPage.set(row.pageId, {
+      pageId: row.pageId,
+      databaseId,
+      remoteEditedAt: newerEdit,
+      hasDiscussions: mergeOptionalFlag(prev.hasDiscussions, row.hasDiscussions),
+      hasBodyContent: mergeOptionalFlag(prev.hasBodyContent, row.hasBodyContent),
+    });
+  }
+  return [...byPage.values()];
+};
+
 const collectRowPageIds = (
   vault: VaultStore,
   databaseId: string,
   rows: readonly {
     pageId: string;
     remoteEditedAt: string | null;
-    hasDiscussions?: boolean;
-    hasBodyContent?: boolean;
+    hasDiscussions?: boolean | null;
+    hasBodyContent?: boolean | null;
   }[],
   scope: Pick<ScopeRecord, 'id' | 'dbDepth' | 'dbDays'>,
 ): { pageId: string; databaseId: string }[] => {
+  const aggregated = aggregateRowTargetsByPage(databaseId, rows);
+  const hasExplicitEmpty = aggregated.some((row) => row.hasBodyContent === false && row.hasDiscussions === false);
   const needsSyncedLookup =
-    (scope.dbDepth === 'smart' && rows.length > AUTO_FULL_DB_CARD_LIMIT) ||
-    rows.some((row) => row.hasBodyContent === false);
-  const syncedIds = needsSyncedLookup ? vault.listSyncedRowPageIdsForDatabase(databaseId) : new Set<string>();
-  return selectAutoRowPageIds(
-    rows.map((row) => ({
-      pageId: row.pageId,
-      databaseId,
-      remoteEditedAt: row.remoteEditedAt,
-      hasDiscussions: row.hasDiscussions,
-      hasBodyContent: row.hasBodyContent,
-    })),
-    syncedIds,
-    scope,
-  );
+    (scope.dbDepth === 'smart' && aggregated.length > AUTO_FULL_DB_CARD_LIMIT) || hasExplicitEmpty;
+  const syncedIds = needsSyncedLookup ? vault.listExistingPageIds(aggregated.map((r) => r.pageId)) : new Set<string>();
+  return selectAutoRowPageIds(aggregated, syncedIds, scope);
 };
 
 const shouldSkipHugeRehydrate = (
@@ -266,7 +318,6 @@ const fetchAndApplySingleDatabase = async (
       onProgress: input.onProgress,
     });
     if (input.signal?.aborted) return { status: 'stale', rows: [] };
-    input.refreshedDbIds?.add(ref.id);
     const applied = saveFetchedDatabase(
       vault,
       input.hostPageId,
@@ -274,12 +325,12 @@ const fetchAndApplySingleDatabase = async (
       snap,
       input,
     );
-    return applied
-      ? { status: 'ok', rows: collectRowPageIds(vault, snap.id, snap.rows, input.scope) }
-      : { status: 'stale', rows: [] };
+    if (!applied) return { status: 'stale', rows: [] };
+    input.refreshedDbIds?.add(ref.id);
+    return { status: 'ok', rows: collectRowPageIds(vault, snap.id, snap.rows, input.scope) };
   } catch (error) {
     if (input.signal?.aborted) return { status: 'stale', rows: [] };
-    input.onError?.(`db ${ref.id}: ${error instanceof Error ? error.message : String(error)}`);
+    input.onError?.(`db ${ref.id}: ${error instanceof Error ? error.message : String(error)}`, ref.id);
     saveFallbackDatabase(vault, input.hostPageId, ref, params.now);
     return { status: 'error', rows: [] };
   }
@@ -294,13 +345,13 @@ const syncSingleDatabase = async (
   const dbRef: RemoteDatabaseRef = { ...ref, hostPageId: ref.hostPageId ?? input.hostPageId };
   if (input.refreshedDbIds?.has(ref.id)) {
     await backfillViewsOnlySafely(driver, vault, dbRef, input.signal);
-    return { status: 'skipped', rows: [] };
+    const stored = vault.listDatabaseRowTargets(ref.id);
+    return { status: 'skipped', rows: collectRowPageIds(vault, ref.id, stored, input.scope) };
   }
   const meta = vault.getDatabaseMeta(ref.id);
   if (shouldSkipHugeRehydrate(vault, ref.id, input.scope, { syncedAt: meta?.syncedAt, force: input.force })) {
-    input.refreshedDbIds?.add(ref.id);
     await backfillViewsOnlySafely(driver, vault, dbRef, input.signal);
-    const stored = vault.listDatabaseRowIdsForHost(input.hostPageId).filter((r) => r.databaseId === ref.id);
+    const stored = vault.listDatabaseRowTargets(ref.id);
     return { status: 'skipped', rows: collectRowPageIds(vault, ref.id, stored, input.scope) };
   }
   return fetchAndApplySingleDatabase(driver, vault, ref, input, {
@@ -319,7 +370,7 @@ export async function syncDatabasesForPage(
   for (const ref of input.dbs) {
     if (input.signal?.aborted) break;
     const outcome = await syncSingleDatabase(driver, vault, ref, input);
-    rowPageIds.push(...outcome.rows);
+    for (const row of outcome.rows) rowPageIds.push(row);
   }
   return rowPageIds;
 }
@@ -328,7 +379,7 @@ export interface RefreshHostDatabasesInput {
   hostPageId: string;
   scope: Pick<ScopeRecord, 'id' | 'dbDepth' | 'dbDays'>;
   signal?: AbortSignal;
-  onError?: (detail: string) => void;
+  onError?: (detail: string, databaseId: string) => void;
   onProgress?: (detail: string) => void;
   paths?: Pick<ProfilePaths, 'publicAssetsDir' | 'privateAssetsDir'>;
   uiOpts?: { uiHost: string; uiPort: number };
@@ -339,23 +390,28 @@ export interface RefreshHostDatabasesInput {
 const collectFallbackRowsByDb = (
   vault: VaultStore,
   hostPageId: string,
-  staleDbIds: ReadonlySet<string>,
+  excludedDbIds: ReadonlySet<string>,
   scope: Pick<ScopeRecord, 'id' | 'dbDepth' | 'dbDays'>,
   byPage: Map<string, { pageId: string; databaseId: string }>,
 ): void => {
-  const grouped = new Map<string, { pageId: string; databaseId: string; remoteEditedAt: string | null }[]>();
+  const grouped = new Map<
+    string,
+    {
+      pageId: string;
+      databaseId: string;
+      remoteEditedAt: string | null;
+      hasBodyContent?: boolean;
+      hasDiscussions?: boolean;
+    }[]
+  >();
   for (const fallback of vault.listDatabaseRowIdsForHost(hostPageId)) {
-    if (staleDbIds.has(fallback.databaseId)) continue;
+    if (excludedDbIds.has(fallback.databaseId)) continue;
     const list = grouped.get(fallback.databaseId) ?? [];
     list.push(fallback);
     grouped.set(fallback.databaseId, list);
   }
   for (const [dbId, list] of grouped.entries()) {
-    const syncedIds =
-      scope.dbDepth === 'smart' && list.length > AUTO_FULL_DB_CARD_LIMIT
-        ? vault.listSyncedRowPageIdsForDatabase(dbId)
-        : new Set<string>();
-    for (const row of selectAutoRowPageIds(list, syncedIds, scope)) {
+    for (const row of collectRowPageIds(vault, dbId, list, scope)) {
       const key = `${row.databaseId}:${row.pageId}`;
       if (!byPage.has(key)) byPage.set(key, row);
     }
@@ -379,15 +435,15 @@ export async function refreshHostDatabases(
       hostPageId: input.hostPageId,
     }));
   const byPage = new Map<string, { pageId: string; databaseId: string }>();
-  const staleDbIds = new Set<string>();
+  const excludedDbIds = new Set<string>();
   if (queryable.length > 0 && !input.signal?.aborted) {
     for (const ref of queryable) {
       if (input.signal?.aborted) break;
       const outcome = await syncSingleDatabase(driver, vault, ref, { ...input, dbs: queryable });
-      if (outcome.status === 'stale') staleDbIds.add(ref.id);
+      if (outcome.status !== 'error') excludedDbIds.add(ref.id);
       for (const row of outcome.rows) byPage.set(`${row.databaseId}:${row.pageId}`, row);
     }
   }
-  collectFallbackRowsByDb(vault, input.hostPageId, staleDbIds, input.scope, byPage);
+  collectFallbackRowsByDb(vault, input.hostPageId, excludedDbIds, input.scope, byPage);
   return [...byPage.values()];
 }

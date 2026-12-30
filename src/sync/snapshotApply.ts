@@ -301,6 +301,7 @@ export function applySnapshotToVault(
     syncSnapshotBlocks(vault, snapshot, existing);
     vault.replacePageChildren(snapshot.id, snapshot.childPageIds);
     if (snapshot.discussions !== undefined) vault.replacePageDiscussions(snapshot.id, snapshot.discussions);
+    else if (snapshot.commentsIncomplete) vault.markPageCommentsIncomplete(snapshot.id);
     syncSnapshotDatabases(vault, snapshot, merged.localMarkdown);
     const localEditActive = hasActiveLocalEdit(vault, existing);
     syncSnapshotAssets(vault, snapshot.id, snapshot.assets, now);

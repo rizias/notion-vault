@@ -21,16 +21,17 @@ import {
   collectAssetAffectedPages,
   collectLockAffectedPages,
   computeEffectivelyLockedPageIds,
-  isAssetEffectivelySecretDb,
   isPageEffectivelyLocked,
 } from '../secrets/policy.js';
 import { redactPageDiscussionsForAgentDb } from '../secrets/redactionComments.js';
 import { redactPageForAgentDb } from '../secrets/redactionCore.js';
+import { loadAssetNameRedactor } from '../secrets/redactionMetadata.js';
 import { reconcileAssetsForPage } from '../secrets/reconcile.js';
 import { syncSearchIndexForPages } from '../secrets/searchIndex.js';
 import { buildDualLinks, normalizeNotionId } from '../storage/links.js';
 import type { PageRecord, SecretLock } from '../storage/vaultStore.js';
 import { runSync } from '../sync/engine.js';
+import { projectAsset } from './syncOverview.js';
 import { sendApiError } from './apiErrors.js';
 import { servePageCover, servePageIcon } from './coverRoute.js';
 import { handleExportHtmlGet, handleExportHtmlPost } from './exportHtmlRoute.js';
@@ -175,6 +176,7 @@ const buildDiscussionsPayload = (
 ) => {
   const renderOpts = {
     pageTitle: page.title,
+    aiView: opts.aiView,
     currentPageId: page.id,
     profile: ctx.config.profileName,
     language: ctx.getLanguage(),
@@ -260,19 +262,11 @@ const resolveAiMaskedAuthor = (
   return rawName ?? null;
 };
 
-const buildPageAssetsPayload = (ctx: RouteContext, pageId: string, pageLocked: boolean, aiView: boolean) =>
-  ctx.vault.listAssetsForPage(pageId).map((a) => {
-    const isSecret = isAssetEffectivelySecretDb(ctx.vault.db, a, pageLocked);
-    return {
-      id: a.id,
-      originalName: aiView && isSecret ? '[REDACTED FILE]' : a.originalName,
-      mime: a.mime,
-      isSecret,
-      autoSecretReason: a.autoSecretReason ?? null,
-      status: a.status,
-      sizeBytes: a.sizeBytes,
-    };
-  });
+const buildPageAssetsPayload = (ctx: RouteContext, pageId: string, pageLocked: boolean, aiView: boolean) => {
+  const assets = ctx.vault.listAssetsForPage(pageId);
+  const redactName = aiView && assets.length ? loadAssetNameRedactor(ctx.vault.db, pageId) : undefined;
+  return assets.map((a) => projectAsset(ctx.vault.db, a, pageLocked, redactName));
+};
 
 const buildBreadcrumbsAndBacklinks = (ctx: RouteContext, pageId: string, aiView: boolean) => {
   const pq = `?profile=${encodeURIComponent(ctx.config.profileName)}`;
@@ -316,6 +310,7 @@ const buildRenderedAndPagePayload = (
   const aiTitle = agentView?.title ?? '[SECRET PAGE]';
   const rendered = renderPageMarkdown(aiMd, {
     pageTitle: aiTitle,
+    aiView: true,
     currentPageId: page.id,
     profile: ctx.config.profileName,
     language: ctx.getLanguage(),
@@ -327,6 +322,7 @@ const buildRenderedAndPagePayload = (
     title: aiTitle,
     createdBy: resolveAiMaskedAuthor(page.createdBy, authors.createdById, params.hiddenMap, params.pageLocked),
     lastEditedBy: resolveAiMaskedAuthor(page.lastEditedBy, authors.lastEditedById, params.hiddenMap, params.pageLocked),
+    lastError: null,
     localMarkdown: aiMd,
     baseMarkdown: aiMd,
     remoteMarkdown: aiMd,

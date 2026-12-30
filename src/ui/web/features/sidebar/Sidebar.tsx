@@ -3,7 +3,6 @@ import {
   BookOpen,
   Clock,
   FileDiff,
-  Files,
   Map as MapIcon,
   Moon,
   RefreshCw,
@@ -15,7 +14,14 @@ import {
 } from 'lucide-react';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { AppStatePayload, BackgroundSyncItem, PageSummary, SyncProgress, WorkspaceNav } from '@web/api/schemas.ts';
+import type {
+  AppStatePayload,
+  BackgroundSyncItem,
+  PageSummary,
+  SyncProgress,
+  UpdateStatus,
+  WorkspaceNav,
+} from '@web/api/schemas.ts';
 import { Badge } from '@web/components/ui/badge.tsx';
 import { Button } from '@web/components/ui/button.tsx';
 import { ScrollArea } from '@web/components/ui/scroll-area.tsx';
@@ -32,19 +38,41 @@ import {
   SidebarRoot,
 } from '@web/components/ui/sidebar.tsx';
 import { IconTooltip } from '@web/components/ui/tooltip.tsx';
+import { Tabs, TabsList, TabsTrigger } from '@web/components/ui/tabs.tsx';
 import { formatClockTime } from '@web/lib/formatDate.ts';
 import { cn } from '@web/lib/utils.ts';
 import { GithubCreditLink } from '../shared/GithubCreditLink.tsx';
+import type { NavigationEntry } from '../state/appRoute.ts';
+import { formatUpdateBanner } from '../state/useUpdateStatus.ts';
 import type { ActiveView, SidebarFilter } from '../state/useVaultApp.ts';
 import { LiveSyncBox } from './LiveSyncBox.tsx';
 import { getOrderedFavoritePages, PageTree } from './PageTree.tsx';
 import { ProfileSwitcher } from './ProfileSwitcher.tsx';
 
+type ActiveSidebarNav = 'library' | 'sync-map' | 'changed' | 'errors' | 'privacy' | null;
+
+const resolveActiveSidebarNav = (view: ActiveView, entry: NavigationEntry | null): ActiveSidebarNav => {
+  if (view === 'library') return 'library';
+  if (view === 'privacy') return 'privacy';
+  if (view !== 'sync-map') return null;
+  const search =
+    entry?.route.kind === 'view' && entry.route.view === 'sync-map'
+      ? (entry.route.search ?? '')
+      : window.location.pathname === '/sync-map'
+        ? window.location.search
+        : '';
+  const tab = new URLSearchParams(search).get('tab');
+  if (tab === 'errors' || tab === 'changed') return tab;
+  return 'sync-map';
+};
+
 interface SidebarProps {
   appState: AppStatePayload | null;
+  updateStatus: UpdateStatus;
   pages: PageSummary[];
   workspaceNav: WorkspaceNav;
   view: ActiveView;
+  routeEntry: NavigationEntry | null;
   activePageId: string | null;
   filter: SidebarFilter;
   dark: boolean;
@@ -52,7 +80,7 @@ interface SidebarProps {
   backgroundSyncs: BackgroundSyncItem[];
   onFilterChange: (next: SidebarFilter) => void;
   onOpenLibrary: () => void;
-  onOpenSyncMap: () => void;
+  onOpenSyncMap: (tab?: 'errors' | 'changed') => void;
   onOpenPrivacy: () => void;
   onOpenSearch: () => void;
   onOpenSettings: () => void;
@@ -67,56 +95,22 @@ interface SidebarProps {
 }
 
 function SidebarNav(props: {
-  view: ActiveView;
-  filter: SidebarFilter;
-  favCount: number;
+  activeNav: ActiveSidebarNav;
   changedCount: number;
   errorCount: number;
   findingsCount: number;
   running: boolean;
-  onFilterChange: (next: SidebarFilter) => void;
   onOpenLibrary: () => void;
-  onOpenSyncMap: () => void;
+  onOpenSyncMap: (tab?: 'errors' | 'changed') => void;
   onOpenPrivacy: () => void;
 }) {
   const { t } = useTranslation();
-  const items: { id: SidebarFilter; label: string; icon: typeof Files; badge?: number; danger?: boolean }[] = [
-    { id: 'all', label: t('navAll'), icon: Files },
-    { id: 'favorites', label: t('navFavorites'), icon: Star, badge: props.favCount },
-    { id: 'recent', label: t('navRecent'), icon: Clock },
-    { id: 'changed', label: t('navChanged'), icon: FileDiff, badge: props.changedCount },
-    { id: 'errors', label: t('navErrors'), icon: AlertCircle, badge: props.errorCount, danger: props.errorCount > 0 },
-  ];
   return (
     <SidebarGroup>
       <nav aria-label={t('treeTitle')}>
         <SidebarMenu>
-          {items.map((item) => {
-            const Icon = item.icon;
-            const active =
-              item.id === 'all' ? props.view === 'page' && props.filter === 'all' : props.filter === item.id;
-            return (
-              <SidebarMenuItem key={item.id}>
-                <SidebarMenuButton
-                  data-filter={item.id}
-                  isActive={active}
-                  onClick={() => props.onFilterChange(item.id)}
-                >
-                  <span className="flex items-center gap-2">
-                    <Icon />
-                    {item.label}
-                  </span>
-                  {item.badge !== undefined && (
-                    <Badge id={`count-${item.id}`} variant={item.danger ? 'destructive' : 'default'}>
-                      {item.badge}
-                    </Badge>
-                  )}
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            );
-          })}
           <SidebarMenuItem>
-            <SidebarMenuButton id="open-library" isActive={props.view === 'library'} onClick={props.onOpenLibrary}>
+            <SidebarMenuButton id="open-library" isActive={props.activeNav === 'library'} onClick={props.onOpenLibrary}>
               <span className="flex items-center gap-2">
                 <BookOpen />
                 {t('navLibrary')}
@@ -124,7 +118,11 @@ function SidebarNav(props: {
             </SidebarMenuButton>
           </SidebarMenuItem>
           <SidebarMenuItem>
-            <SidebarMenuButton id="open-sync-map" isActive={props.view === 'sync-map'} onClick={props.onOpenSyncMap}>
+            <SidebarMenuButton
+              id="open-sync-map"
+              isActive={props.activeNav === 'sync-map'}
+              onClick={() => props.onOpenSyncMap()}
+            >
               <span className="flex items-center gap-2">
                 <MapIcon />
                 {t('navSyncMap')}
@@ -133,7 +131,35 @@ function SidebarNav(props: {
             </SidebarMenuButton>
           </SidebarMenuItem>
           <SidebarMenuItem>
-            <SidebarMenuButton id="open-privacy" isActive={props.view === 'privacy'} onClick={props.onOpenPrivacy}>
+            <SidebarMenuButton
+              data-filter="changed"
+              isActive={props.activeNav === 'changed'}
+              onClick={() => props.onOpenSyncMap('changed')}
+            >
+              <span className="flex items-center gap-2">
+                <FileDiff />
+                {t('navChanged')}
+              </span>
+              <Badge id="count-changed">{props.changedCount}</Badge>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+          <SidebarMenuItem>
+            <SidebarMenuButton
+              data-filter="errors"
+              isActive={props.activeNav === 'errors'}
+              onClick={() => props.onOpenSyncMap('errors')}
+            >
+              <span className="flex items-center gap-2">
+                <AlertCircle />
+                {t('navErrors')}
+              </span>
+              <Badge id="count-errors" variant={props.errorCount > 0 ? 'destructive' : 'default'}>
+                {props.errorCount}
+              </Badge>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+          <SidebarMenuItem>
+            <SidebarMenuButton id="open-privacy" isActive={props.activeNav === 'privacy'} onClick={props.onOpenPrivacy}>
               <span className="flex items-center gap-2">
                 <Shield />
                 {t('navPrivacy')}
@@ -147,14 +173,49 @@ function SidebarNav(props: {
   );
 }
 
+const isSidebarFilter = (value: string): value is SidebarFilter =>
+  value === 'all' || value === 'favorites' || value === 'recent';
+
+function TreeFilterTabs(props: {
+  filter: SidebarFilter;
+  favCount: number;
+  onFilterChange: (next: SidebarFilter) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className="px-2 pb-1.5">
+      <Tabs
+        value={props.filter}
+        onValueChange={(value) => {
+          if (isSidebarFilter(value)) props.onFilterChange(value);
+        }}
+      >
+        <TabsList className="flex w-full gap-0.5" aria-label={t('treeTitle')}>
+          <TabsTrigger value="all" data-filter="all" className="min-w-0 flex-auto px-1.5 text-[11px]">
+            {t('treeFilterAll')}
+          </TabsTrigger>
+          <TabsTrigger value="favorites" data-filter="favorites" className="min-w-0 flex-auto px-1.5 text-[11px]">
+            <Star className="h-3 w-3 shrink-0" />
+            <span className="truncate">{t('navFavorites')}</span>
+            {props.favCount > 0 && <span id="count-favorites">{props.favCount}</span>}
+          </TabsTrigger>
+          <TabsTrigger value="recent" data-filter="recent" className="min-w-0 flex-auto px-1.5 text-[11px]">
+            <Clock className="h-3 w-3 shrink-0" />
+            <span className="truncate">{t('navRecent')}</span>
+          </TabsTrigger>
+        </TabsList>
+      </Tabs>
+    </div>
+  );
+}
+
 function SidebarSyncFooter(props: {
   appVersion?: string;
   progress: SyncProgress | null;
   backgroundSyncs: BackgroundSyncItem[];
-  pages: PageSummary[];
   autoMin: number;
   nextAutoSyncAt: string | null;
-  updateAvailable: boolean;
+  updateStatus: UpdateStatus;
   onOpenPage: (id: string) => void;
   onSyncAll: () => Promise<void>;
   onStopSync: () => Promise<void>;
@@ -163,23 +224,23 @@ function SidebarSyncFooter(props: {
   const { t, i18n } = useTranslation();
   const running = Boolean(props.progress?.running);
   const nextTime = formatClockTime(props.nextAutoSyncAt, i18n.language);
+  const updateBanner = formatUpdateBanner(props.updateStatus, t);
   return (
     <SidebarRootFooter>
-      {props.updateAvailable && (
+      {updateBanner !== null && (
         <div
           id="sidebar-update-banner"
           className={
             'mb-2 rounded-md border border-[var(--c-yellow-fg)] bg-[var(--c-yellow-bg)] ' +
-            'px-2.5 py-1.5 text-[11px] leading-snug text-[var(--c-yellow-fg)]'
+            'px-2.5 py-1.5 text-pretty text-[11px] leading-snug text-[var(--c-yellow-fg)]'
           }
         >
-          {t('updateAvailableBanner')}
+          {updateBanner}
         </div>
       )}
       <LiveSyncBox
         progress={props.progress}
         backgroundSyncs={props.backgroundSyncs}
-        pages={props.pages}
         onOpenPage={props.onOpenPage}
         onStop={props.onStopSync}
         onStopBackground={props.onStopBackgroundSync}
@@ -212,7 +273,7 @@ function SidebarSyncFooter(props: {
 const computeCounts = (appState: AppStatePayload | null, pages: PageSummary[], nav: WorkspaceNav) => ({
   favCount: getOrderedFavoritePages(pages, nav).length,
   changedCount: (appState?.counts.edited ?? 0) + (appState?.counts.diverged ?? 0),
-  errorCount: (appState?.counts.errors ?? 0) + (appState?.counts.inaccessible ?? 0),
+  errorCount: appState?.tabCounts?.errors ?? 0,
   autoMin: appState?.autoSyncMinutes ?? 0,
 });
 
@@ -269,6 +330,8 @@ export function Sidebar(props: SidebarProps) {
     [props.appState, props.pages, props.workspaceNav],
   );
 
+  const activeNav = resolveActiveSidebarNav(props.view, props.routeEntry);
+
   return (
     <SidebarRoot>
       <SidebarTopControls
@@ -282,14 +345,11 @@ export function Sidebar(props: SidebarProps) {
       />
 
       <SidebarNav
-        view={props.view}
-        filter={props.filter}
-        favCount={favCount}
+        activeNav={activeNav}
         changedCount={changedCount}
         errorCount={errorCount}
         findingsCount={props.appState?.counts.findings ?? 0}
         running={Boolean(props.progress?.running)}
-        onFilterChange={props.onFilterChange}
         onOpenLibrary={props.onOpenLibrary}
         onOpenSyncMap={props.onOpenSyncMap}
         onOpenPrivacy={props.onOpenPrivacy}
@@ -304,6 +364,8 @@ export function Sidebar(props: SidebarProps) {
             {t('settings')}
           </Button>
         </div>
+
+        <TreeFilterTabs filter={props.filter} favCount={favCount} onFilterChange={props.onFilterChange} />
 
         <ScrollArea className="min-h-0 flex-1">
           <PageTree
@@ -324,10 +386,9 @@ export function Sidebar(props: SidebarProps) {
         appVersion={props.appState?.version}
         progress={props.progress}
         backgroundSyncs={props.backgroundSyncs}
-        pages={props.pages}
         autoMin={autoMin}
         nextAutoSyncAt={props.appState?.nextAutoSyncAt ?? null}
-        updateAvailable={Boolean(props.appState?.updateAvailable)}
+        updateStatus={props.updateStatus}
         onOpenPage={props.onOpenPage}
         onSyncAll={props.onSyncAll}
         onStopSync={props.onStopSync}

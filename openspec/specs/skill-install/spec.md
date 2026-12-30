@@ -41,11 +41,23 @@ user-added files and SHALL prune unavailable parent directories during `init`.
 
 ### Requirement: Update notifications and explicit update
 
-In interactive TTY terminals (outside CI and without `NO_UPDATE_NOTIFIER`), the CLI SHALL lazily load
-`update-notifier` with a 24-hour interval. The `update` command SHALL execute `npm i -g @rizias/notion-vault@latest`
-and return npm's exit code.
+Outside CI, `NO_UPDATE_NOTIFIER`, `NODE_ENV=test`, and `--no-update-notifier`, the CLI and `nvault ui` server SHALL
+share a single update-check service (`src/config/updateNotifier.ts`) that lazily loads `update-notifier` with a 24-hour
+interval in the background without blocking startup, validates cached versions with `semver` (`latest > current`),
+tolerates offline networks and corrupt or unwritable cache files, and retains valid results in memory across repeated
+reads. Terminal boxen output mentioning `nvault update` SHALL remain gated on `process.stdout.isTTY`, while non-TTY
+`nvault ui` surfaces update status via `GET /api/state` and `GET /api/state?updates=1`. The `update` command SHALL
+execute `npm i -g @rizias/notion-vault@latest` and return npm's exit code.
 
 #### Scenario: Silent in CI or non-TTY
 
-- WHEN `CI=1` is set or stdout is piped
-- THEN no update notification is printed and no registry check is performed
+- WHEN `CI=1`, `NO_UPDATE_NOTIFIER`, or `--no-update-notifier` is set
+- THEN no `update-notifier` check is started, no registry request is performed, and no update banner is printed
+- WHEN stdout is piped in CLI mode
+- THEN no terminal update banner is printed to stdout or stderr
+
+#### Scenario: Non-TTY UI server surfaces npm updates via API
+
+- WHEN stdout is piped in CLI mode or `nvault ui` runs with `stdio: 'ignore'`
+- THEN CLI stdout and stderr emit no terminal update banner, while `nvault ui` exposes the validated `npm-release`
+  status in `GET /api/state` without blocking server startup

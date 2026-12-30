@@ -8,6 +8,7 @@ import {
   saveServerAuth,
   updateProfileLanguage,
 } from '../../src/config/loader.js';
+import type { UpdateService } from '../../src/config/updateNotifier.js';
 import type { NotionDriver } from '../../src/drivers/types.js';
 import { VaultStore } from '../../src/storage/vaultStore.js';
 import { findBrowserExecutable } from '../../src/ui/appBrowser.js';
@@ -44,6 +45,8 @@ const createOfflineStubDriver = (): NotionDriver => ({
 export interface E2eSeedOptions {
   language?: 'en' | 'ru';
   authenticated?: boolean;
+  updates?: UpdateService;
+  isBuildNewer?: () => boolean;
   seed?: (ctx: { vault: VaultStore; config: ResolvedConfig }) => void;
 }
 
@@ -97,6 +100,8 @@ export async function createE2eApp(browser: Browser, options: E2eSeedOptions = {
     port: 0,
     openApp: false,
     autoSyncIntervalMs: 0,
+    updates: options.updates,
+    isBuildNewer: options.isBuildNewer,
     driverOverride: createOfflineStubDriver(),
   });
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
@@ -104,6 +109,11 @@ export async function createE2eApp(browser: Browser, options: E2eSeedOptions = {
   const pageErrors: string[] = [];
   const consoleErrors: string[] = [];
   const failedRequests: string[] = [];
+  const externalRequests: string[] = [];
+  await page.route(/^https?:\/\/(?!(?:localhost|127(?:\.\d+){3}|\[::1\])(?::\d+)?\/)/i, (route, request) => {
+    externalRequests.push(request.url());
+    return route.abort();
+  });
   page.on('pageerror', (err) => pageErrors.push(err.message));
   page.on('console', (msg) => {
     const collector = new Map<string, () => void>([['error', () => consoleErrors.push(msg.text())]]);
@@ -120,6 +130,7 @@ export async function createE2eApp(browser: Browser, options: E2eSeedOptions = {
     config,
     tmpDir,
     assertClean: () => {
+      expect(externalRequests, 'external HTTP requests').toEqual([]);
       expect(pageErrors, 'pageerror events').toEqual([]);
       expect(consoleErrors, 'console.error messages').toEqual([]);
       expect(failedRequests, 'HTTP >= 400 responses').toEqual([]);

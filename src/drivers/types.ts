@@ -113,6 +113,7 @@ export interface RemotePageSnapshot {
   assets: RemoteAssetRef[];
   databases: RemoteDatabaseRef[];
   discussions?: RemoteDiscussionRecord[];
+  commentsIncomplete?: boolean;
   blocks?: { blockId: string; blockType: string; markdown: string; nestedBlockIds?: string[] }[];
   version: number;
   remoteCreatedAt?: string | null;
@@ -157,6 +158,11 @@ export interface PageHistoryEntry {
   diffLines: PageHistoryDiffLine[];
 }
 
+export type PageFetchResult =
+  | { ok: true; snapshot: RemotePageSnapshot }
+  | { ok: false; kind: 'fallback' }
+  | { ok: false; kind: 'error'; error: unknown };
+
 export interface NotionDriver {
   readonly kind: 'session' | 'official-api';
   readonly origin: string;
@@ -167,6 +173,7 @@ export interface NotionDriver {
   fetchPageHistory?(pageId: string, limit?: number, signal?: AbortSignal): Promise<PageHistoryEntry[]>;
   checkVersions(pageIds: readonly string[], signal?: AbortSignal): Promise<Map<string, PageVersionInfo>>;
   fetchPage(pageId: string, signal?: AbortSignal): Promise<RemotePageSnapshot>;
+  fetchPages?(pageIds: readonly string[], signal?: AbortSignal): Promise<ReadonlyMap<string, PageFetchResult>>;
   fetchDatabase(ref: RemoteDatabaseRef, options: FetchDatabaseOptions): Promise<RemoteDatabaseSnapshot>;
   fetchDatabaseViewsOnly?(
     ref: RemoteDatabaseRef,

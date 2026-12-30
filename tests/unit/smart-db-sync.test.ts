@@ -16,6 +16,7 @@ import {
   AUTO_FULL_DB_CARD_LIMIT,
   HUGE_DB_FRESH_CARD_LIMIT,
   HUGE_DB_SKIP_REHYDRATE_ROWS,
+  refreshHostDatabases,
   selectAutoRowPageIds,
   syncDatabasesForPage,
 } from '../../src/sync/dbSync.js';
@@ -128,6 +129,82 @@ const makeRelationSessionFetch = (colId: string, viewId: string, rowId: string, 
     .mockImplementationOnce(async () => jsonResp(queryBody))
     .mockImplementation(async () => jsonResp(hydrateBody));
 };
+
+const makeFlagsFixtureRows = () => [
+  ...Array.from({ length: 4996 }, (_, i) => ({
+    id: `r-empty-${i}`,
+    pageId: `p-empty-${i}`,
+    title: `Empty ${i}`,
+    properties: {},
+    remoteEditedAt: '2026-12-28T10:00:00.000Z',
+    hasBodyContent: false,
+    hasDiscussions: false,
+  })),
+  {
+    id: 'r-body',
+    pageId: 'p-body',
+    title: 'Body Card',
+    properties: {},
+    remoteEditedAt: '2021-01-01T00:00:00.000Z',
+    hasBodyContent: true,
+    hasDiscussions: false,
+  },
+  {
+    id: 'r-disc',
+    pageId: 'p-disc',
+    title: 'Disc Card',
+    properties: {},
+    remoteEditedAt: '2021-01-01T00:00:00.000Z',
+    hasBodyContent: false,
+    hasDiscussions: true,
+  },
+  {
+    id: 'r-unknown',
+    pageId: 'p-unknown',
+    title: 'Unknown Disc',
+    properties: {},
+    remoteEditedAt: '2021-01-01T00:00:00.000Z',
+    hasBodyContent: false,
+  },
+  {
+    id: 'r-existing',
+    pageId: 'p-existing-reg',
+    title: 'Existing Regular',
+    properties: {},
+    remoteEditedAt: '2021-01-01T00:00:00.000Z',
+    hasBodyContent: false,
+    hasDiscussions: false,
+  },
+];
+
+const makeStubBlockFetch = (rowId: string): typeof fetch =>
+  vi
+    .fn<typeof fetch>()
+    .mockImplementationOnce(async () =>
+      jsonResp({
+        result: { reducerResults: { collection_group_results: { blockIds: [rowId], total: 1, hasMore: false } } },
+        recordMap: { block: { [rowId]: { value: { id: rowId, type: 'page', properties: { title: [['Stub']] } } } } },
+      }),
+    )
+    .mockImplementationOnce(async () =>
+      jsonResp({
+        recordMap: {
+          block: {
+            [rowId]: {
+              value: {
+                id: rowId,
+                type: 'page',
+                version: 2,
+                parent_id: 'col-1',
+                alive: true,
+                content: ['blk-1'],
+                properties: { title: [['Full']] },
+              },
+            },
+          },
+        },
+      }),
+    );
 
 describe('full offline archive vs smart database sync budgeting', () => {
   it('queues 100% of cards in full archive mode and budgets huge databases only in smart mode', () => {
@@ -393,5 +470,92 @@ describe('full offline archive vs smart database sync budgeting', () => {
     const previouslySynced = new Set(['p-cleared-synced']);
     const queued = selectAutoRowPageIds(registry, previouslySynced, { dbDepth: 'all', dbDays: 30 });
     expect(queued.map((r) => r.pageId)).toEqual(['p-old-doc', 'p-cleared-synced', 'p-commented']);
+  });
+
+  it('persists row flags so repeat refreshHostDatabases keeps skipping confirmed-empty cards', async () => {
+    const { vault } = createTempVault();
+    vault.upsertPage(makeSeedPage({ id: 'host-flags', title: 'Host Flags' }));
+    vault.upsertPage(makeSeedPage({ id: 'p-existing-reg', title: 'Regular Card', isDatabaseRow: false }));
+    vault.refreshDatabaseSnapshot({
+      id: 'db-flags',
+      pageId: 'host-flags',
+      blockId: 'b-flags',
+      viewIds: ['v-1'],
+      title: 'Flags DB',
+      schema: { title: { name: 'Name', type: 'title' } },
+      syncedAt: '2026-12-28T10:00:00.000Z',
+    });
+    const driver = makeStubDriver(async () => ({
+      id: 'db-flags',
+      pageId: 'host-flags',
+      title: 'Flags DB',
+      schema: { title: { name: 'Name', type: 'title' } },
+      rows: makeFlagsFixtureRows(),
+    }));
+    const first = await refreshHostDatabases(driver, vault, {
+      hostPageId: 'host-flags',
+      scope: { id: 'sc-all', dbDepth: 'all', dbDays: 30 },
+    });
+    const second = await refreshHostDatabases(driver, vault, {
+      hostPageId: 'host-flags',
+      scope: { id: 'sc-all', dbDepth: 'all', dbDays: 30 },
+      refreshedDbIds: new Set(['db-flags']),
+    });
+    const expected = ['p-body', 'p-disc', 'p-existing-reg', 'p-unknown'];
+    expect(first.map((r) => r.pageId).sort()).toEqual(expected);
+    expect(second.map((r) => r.pageId).sort()).toEqual(expected);
+  });
+
+  it('rehydrates incomplete row blocks and treats missing flags conservatively', async () => {
+    const colId = '00000000-0000-4000-8000-000000000921';
+    const viewId = '00000000-0000-4000-8000-000000000922';
+    const rowId = '00000000-0000-4000-8000-000000000923';
+    const fetchMock = makeStubBlockFetch(rowId);
+    const client = new SessionClient({
+      origin: 'https://www.notion.so',
+      rateLimitMs: 0,
+      timeoutMs: 5000,
+      fetchImpl: fetchMock,
+    });
+    const ref = {
+      id: colId,
+      title: 'Stub DB',
+      schema: { title: { name: 'Name', type: 'title' } },
+      viewIds: [viewId],
+      views: SAMPLE_BACKFILL_VIEW.views,
+      blockId: colId,
+    };
+    const snap = await fetchSessionDatabase(client, undefined, ref, { dbDepth: 'all', dbDays: 30 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(snap.rows[0]?.hasBodyContent).toBe(true);
+    expect(snap.rows[0]?.hasDiscussions).toBe(false);
+  });
+
+  it('keeps row flags unknown when block metadata is incomplete and handles >150k rows safely', async () => {
+    const colId = '00000000-0000-4000-8000-000000000931';
+    const rowId = '00000000-0000-4000-8000-000000000932';
+    const client = new SessionClient({
+      origin: 'https://www.notion.so',
+      rateLimitMs: 0,
+      timeoutMs: 5000,
+      fetchImpl: async () =>
+        jsonResp({
+          result: { reducerResults: { collection_group_results: { blockIds: [rowId], total: 1, hasMore: false } } },
+          recordMap: {
+            block: { [rowId]: { value: { id: rowId, type: 'page', version: 1, properties: { title: [['Stub']] } } } },
+          },
+        }),
+    });
+    const ref = {
+      id: colId,
+      title: 'Partial DB',
+      schema: { title: { name: 'Name', type: 'title' } },
+      viewIds: ['v-1'],
+      views: SAMPLE_BACKFILL_VIEW.views,
+      blockId: colId,
+    };
+    const snap = await fetchSessionDatabase(client, undefined, ref, { dbDepth: 'all', dbDays: 30 });
+    expect(snap.rows[0]?.hasBodyContent).toBeUndefined();
+    expect(snap.rows[0]?.hasDiscussions).toBeUndefined();
   });
 });

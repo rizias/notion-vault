@@ -168,6 +168,33 @@
     border-color: var(--border);
   }
 
+  .nv-media-card.is-error,
+  .nv-media-card.is-pending,
+  .nv-file-card.is-error,
+  .nv-file-card.is-pending {
+    border: 1px solid var(--border);
+    background: var(--bg-side);
+    padding: 8px 12px;
+    overflow-wrap: anywhere;
+  }
+
+  .nv-media-card.is-error .nv-media-toolbar,
+  .nv-media-card.is-pending .nv-media-toolbar {
+    position: static;
+    opacity: 1;
+  }
+
+  .nv-slot-asset-controls {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .nv-file-link.is-unavailable {
+    cursor: default;
+    color: var(--fg-muted);
+    text-decoration: none;
+  }
+
   .nv-file-icon.is-pdf {
     font-size: 10px;
     font-weight: 700;

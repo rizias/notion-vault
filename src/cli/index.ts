@@ -122,8 +122,14 @@ const dispatchCommand = async (command: string, args: ReturnType<typeof parseArg
   return routeCommand(command, args, resolveSafeConfig(args));
 };
 
-async function main(): Promise<void> {
+const parseCliArgs = () => {
   const args = parseArgs(process.argv.slice(2));
+  if (getBoolFlag(args, 'no-update-notifier')) process.env.NO_UPDATE_NOTIFIER = '1';
+  return args;
+};
+
+async function main(): Promise<void> {
+  const args = parseCliArgs();
   const command = args.positionals[0];
 
   if (getBoolFlag(args, 'version') || command === 'version') {
@@ -171,7 +177,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  await keepInstalledSkillsFresh();
+  await keepInstalledSkillsFresh({ checkUpdates: command !== 'ui' });
 
   try {
     process.exitCode = await dispatchCommand(command, args);

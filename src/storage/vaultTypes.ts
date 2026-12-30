@@ -190,6 +190,8 @@ export interface DatabaseRowRecord {
   properties: Record<string, string>;
   remoteEditedAt: string | null;
   syncedAt: string | null;
+  hasBodyContent?: boolean | null;
+  hasDiscussions?: boolean | null;
 }
 
 export interface AssetRecord {
