@@ -982,7 +982,7 @@ describe('route transitions and profile boundaries', () => {
       await page.locator('#edit-btn').click();
       const editor = page.locator('#editor-layout .cm-content');
       await editor.click();
-      await page.keyboard.press('Control+a');
+      await page.keyboard.press('ControlOrMeta+a');
       await page.keyboard.insertText('Draft survives the failed request');
       await page.route('**/api/pages/' + PAGE_B, (route) => route.fulfill({ json: { error: 'Unavailable' } }));
       await page.locator(action).click();
@@ -1021,7 +1021,7 @@ describe('route transitions and profile boundaries', () => {
     await page.getByRole('button', { name: 'Resolve conflicts in editor' }).click();
     const editor = page.locator('#editor-layout .cm-content');
     await editor.click();
-    await page.keyboard.press('Control+a');
+    await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.insertText('Conflict draft survives');
     await page.route('**/api/pages/' + PAGE_A, (route) => route.fulfill({ json: { error: 'Unavailable' } }));
     await page.goBack();

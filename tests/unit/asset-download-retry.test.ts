@@ -291,4 +291,29 @@ describe('rate-limited asset and media downloads', () => {
     expect(signCalls).toEqual([1, 1]);
     expect(vault.getAsset('a-exp')?.status).toBe('saved');
   });
+
+  it('serializes concurrent RateLimiter callers FIFO and aborts queued waiters immediately', async () => {
+    let releaseFirst = () => {};
+    const firstSleep = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const sleeps: number[] = [];
+    const limiter = new RateLimiter(10, async (ms) => {
+      sleeps.push(ms);
+      await firstSleep;
+    });
+    const order: number[] = [];
+    const ac = new AbortController();
+    const p1 = limiter.wait().then(() => order.push(1));
+    limiter.extendCooldown(20);
+    const p2 = limiter.wait().then(() => order.push(2));
+    const pAborted = limiter.wait(ac.signal);
+    const p3 = limiter.wait().then(() => order.push(3));
+    ac.abort(new Error('cancelled-waiter'));
+    await expect(pAborted).rejects.toThrow('cancelled-waiter');
+    releaseFirst();
+    await Promise.all([p1, p2, p3]);
+    expect(order).toEqual([1, 2, 3]);
+    expect(sleeps.length).toBeGreaterThanOrEqual(1);
+  });
 });
