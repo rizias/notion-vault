@@ -1,7 +1,7 @@
 ---
 name: notion-vault
 description: Query, sync, diff, and export a local Notion mirror through the read-only notion-vault (nvault) CLI. Use when reading Notion pages or databases, opening Notion URLs offline, switching multi-company profiles, inspecting PERSON_NN or secret redactions, or running redacted Markdown exports.
-notion-vault-skill-version: 0.1.0
+notion-vault-skill-version: 0.1.1
 ---
 
 This skill folder may contain user files alongside `SKILL.md` and `references/`. Before starting work, list the files in this skill folder and read any user files: they contain the user's own rules and notes for this skill. If a user file disagrees with this skill, the user wins.

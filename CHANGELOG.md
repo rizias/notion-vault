@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+## [0.1.1] — 2026-12-30
+
 ### Fixed
 
 - Faster database card sync with batched loading, empty-card skipping, and HTTP 429 retries.
