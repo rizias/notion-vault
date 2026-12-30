@@ -1,6 +1,7 @@
-import { Code2, Columns2, Workflow } from 'lucide-react';
+import { Code2, Columns2, ShieldAlert, Workflow } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Badge } from '@web/components/ui/badge.tsx';
 import { Button } from '@web/components/ui/button.tsx';
 
 export type MermaidViewMode = 'code' | 'split' | 'preview';
@@ -10,12 +11,6 @@ export const parseMermaidMode = (raw: string | null): MermaidViewMode | null => 
   return null;
 };
 
-interface CachedDiagram {
-  svg: string;
-}
-
-const svgCache = new Map<string, CachedDiagram>();
-const MAX_CACHE_ENTRIES = 100;
 let renderCounter = 0;
 let renderQueue: Promise<void> = Promise.resolve();
 let mermaidModulePromise: Promise<typeof import('mermaid')> | null = null;
@@ -29,19 +24,13 @@ const cleanupStrayErrorNode = (renderId: string): void => {
   document.getElementById(`d${renderId}`)?.remove();
 };
 
-const cacheSvg = (key: string, svg: string): void => {
-  if (svgCache.size >= MAX_CACHE_ENTRIES) svgCache.clear();
-  svgCache.set(key, { svg });
+const allocateRenderId = (): string => {
+  renderCounter += 1;
+  return `nv-mermaid-${renderCounter}`;
 };
 
-const renderMermaidSvgQueued = (code: string, dark: boolean): Promise<string> => {
-  const cacheKey = `${dark ? 'dark' : 'light'}\0${code}`;
-  const cached = svgCache.get(cacheKey);
-  if (cached) return Promise.resolve(cached.svg);
-
+const renderMermaidSvgQueued = (renderId: string, code: string, dark: boolean): Promise<string> => {
   const task = renderQueue.then(async () => {
-    const again = svgCache.get(cacheKey);
-    if (again) return again.svg;
     const mod = await loadMermaid();
     const api = mod.default;
     api.initialize({
@@ -50,11 +39,8 @@ const renderMermaidSvgQueued = (code: string, dark: boolean): Promise<string> =>
       theme: dark ? 'dark' : 'default',
       fontFamily: 'inherit',
     });
-    renderCounter += 1;
-    const renderId = `nv-mermaid-${renderCounter}`;
     try {
       const result = await api.render(renderId, code);
-      cacheSvg(cacheKey, result.svg);
       return result.svg;
     } catch (err) {
       cleanupStrayErrorNode(renderId);
@@ -91,14 +77,26 @@ const collectAncestorDetails = (el: Element): HTMLDetailsElement[] => {
   return list;
 };
 
-const useDiagramVisible = (host: Element): boolean => {
-  const [visible, setVisible] = useState(false);
+const areDetailsOpen = (detailsList: readonly HTMLDetailsElement[]): boolean => detailsList.every((det) => det.open);
+
+const readBlockMode = (block: Element | null): MermaidViewMode =>
+  parseMermaidMode(block?.getAttribute('data-mermaid-mode') ?? null) ?? 'split';
+
+const hasSecretMarks = (block: Element | null): boolean =>
+  Boolean(block?.querySelector('pre.nv-mermaid-code mark.nv-secret-phrase, pre.nv-mermaid-code mark.nv-secret-person'));
+
+const useDiagramVisibility = (host: Element): { visible: boolean; mode: MermaidViewMode } => {
+  const [state, setState] = useState<{ visible: boolean; mode: MermaidViewMode }>({
+    visible: false,
+    mode: 'split',
+  });
   useEffect(() => {
     const block = host.closest('.nv-mermaid-block');
+    const detailsList = collectAncestorDetails(host);
     const check = () => {
-      const mode = parseMermaidMode(block?.getAttribute('data-mermaid-mode') ?? null) ?? 'split';
-      const hasWidth = host.getBoundingClientRect().width > 0;
-      setVisible(mode !== 'code' && hasWidth);
+      const mode = readBlockMode(block);
+      const visible = mode !== 'code' && areDetailsOpen(detailsList) && host.getBoundingClientRect().width > 0;
+      setState((prev) => (prev.visible === visible && prev.mode === mode ? prev : { visible, mode }));
     };
     check();
     const modeObserver = block ? new MutationObserver(check) : null;
@@ -107,7 +105,6 @@ const useDiagramVisible = (host: Element): boolean => {
     }
     const resizeObserver = new ResizeObserver(check);
     resizeObserver.observe(host);
-    const detailsList = collectAncestorDetails(host);
     for (const det of detailsList) det.addEventListener('toggle', check);
     return () => {
       modeObserver?.disconnect();
@@ -115,42 +112,36 @@ const useDiagramVisible = (host: Element): boolean => {
       for (const det of detailsList) det.removeEventListener('toggle', check);
     };
   }, [host]);
-  return visible;
+  return state;
 };
 
 const readMermaidSource = (host: Element): string =>
   host.closest('.nv-mermaid-block')?.querySelector('pre.nv-mermaid-code code')?.textContent ?? '';
 
 type RenderState =
-  | { status: 'idle' }
-  | { status: 'loading' }
-  | { status: 'ready'; svg: string }
-  | {
-      status: 'error';
-      message: string;
-    };
+  { status: 'idle' } | { status: 'loading' } | { status: 'ready'; svg: string } | { status: 'error'; message: string };
 
-export function MermaidDiagramWidget({ host }: { host: Element }) {
-  const { t } = useTranslation();
-  const dark = useIsDarkTheme();
-  const visible = useDiagramVisible(host);
-  const svgRef = useRef<HTMLDivElement | null>(null);
+const useMermaidRender = (host: Element, dark: boolean, visible: boolean, aiView?: boolean): RenderState => {
+  const renderIdRef = useRef<string | null>(null);
+  const lastRenderedRef = useRef<{ key: string; svg: string } | null>(null);
   const [state, setState] = useState<RenderState>({ status: 'idle' });
 
   useEffect(() => {
     if (!visible) return;
     const code = readMermaidSource(host).trim();
     if (code === '') return;
-    const cacheKey = `${dark ? 'dark' : 'light'}\0${code}`;
-    const cached = svgCache.get(cacheKey);
-    if (cached) {
-      setState({ status: 'ready', svg: cached.svg });
+    const key = `${dark ? 'dark' : 'light'}\0${code}`;
+    if (lastRenderedRef.current?.key === key) {
+      setState({ status: 'ready', svg: lastRenderedRef.current.svg });
       return;
     }
+    if (!renderIdRef.current) renderIdRef.current = allocateRenderId();
+    const renderId = renderIdRef.current;
     let cancelled = false;
     setState({ status: 'loading' });
-    void renderMermaidSvgQueued(code, dark).then(
+    void renderMermaidSvgQueued(renderId, code, dark).then(
       (svg) => {
+        lastRenderedRef.current = { key, svg };
         if (!cancelled) setState({ status: 'ready', svg });
       },
       (err: unknown) => {
@@ -166,15 +157,52 @@ export function MermaidDiagramWidget({ host }: { host: Element }) {
   }, [host, dark, visible]);
 
   useEffect(() => {
+    const block = host.closest('.nv-mermaid-block');
+    if (!block) return;
+    const isFallback = state.status === 'error' && Boolean(aiView);
+    block.classList.toggle('is-diagram-fallback', isFallback);
+    return () => {
+      block.classList.remove('is-diagram-fallback');
+    };
+  }, [host, state.status, aiView]);
+
+  return state;
+};
+
+export function MermaidDiagramWidget({ host, aiView }: { host: Element; aiView?: boolean }) {
+  const { t } = useTranslation();
+  const dark = useIsDarkTheme();
+  const { visible, mode } = useDiagramVisibility(host);
+  const state = useMermaidRender(host, dark, visible, aiView);
+  const svgRef = useRef<HTMLDivElement | null>(null);
+  const [hasSecrets, setHasSecrets] = useState(false);
+
+  useEffect(() => {
+    setHasSecrets(!aiView && hasSecretMarks(host.closest('.nv-mermaid-block')));
+  }, [host, aiView, visible, mode]);
+
+  useEffect(() => {
     if (state.status !== 'ready' || !svgRef.current) return;
     svgRef.current.innerHTML = state.svg;
   }, [state]);
+
+  const showSource = () => {
+    host.closest('.nv-mermaid-block')?.setAttribute('data-mermaid-mode', 'split');
+  };
 
   if (state.status === 'idle') return null;
   if (state.status === 'loading') {
     return <div className="nv-mermaid-status text-xs text-[var(--fg-muted)]">{t('mermaidRendering')}</div>;
   }
   if (state.status === 'error') {
+    if (aiView) {
+      return (
+        <div className="nv-mermaid-ai-fallback" role="status">
+          <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+          <span>{t('mermaidAiFallback')}</span>
+        </div>
+      );
+    }
     return (
       <div className="nv-mermaid-error" role="alert">
         <strong>{t('mermaidRenderError')}</strong>
@@ -182,7 +210,23 @@ export function MermaidDiagramWidget({ host }: { host: Element }) {
       </div>
     );
   }
-  return <div ref={svgRef} className="nv-mermaid-svg" />;
+  return (
+    <>
+      {hasSecrets && (
+        <div className="nv-mermaid-secret-bar">
+          <Badge variant="warning" size="sm">
+            {t('mermaidHasSecrets')}
+          </Badge>
+          {mode === 'preview' && (
+            <Button variant="ghost" size="xs" data-mermaid-show-secrets="1" onClick={showSource}>
+              {t('mermaidShowCode')}
+            </Button>
+          )}
+        </div>
+      )}
+      <div ref={svgRef} className="nv-mermaid-svg" />
+    </>
+  );
 }
 
 const MODE_OPTIONS: { mode: MermaidViewMode; labelKey: string; Icon: typeof Code2 }[] = [

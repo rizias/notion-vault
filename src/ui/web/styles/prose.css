@@ -225,8 +225,32 @@
     display: none;
   }
 
-  .nv-mermaid-block[data-mermaid-mode='split'] .nv-slot-mermaid-diagram {
+  .nv-mermaid-block.is-diagram-fallback .nv-mermaid-code {
+    display: block;
+  }
+
+  .nv-mermaid-block[data-mermaid-mode='split'] .nv-slot-mermaid-diagram,
+  .nv-mermaid-block.is-diagram-fallback .nv-slot-mermaid-diagram {
     border-top: 1px solid var(--border);
+  }
+
+  .nv-mermaid-secret-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+
+  .nv-mermaid-ai-fallback {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: var(--radius);
+    background: var(--warn-bg);
+    color: var(--warn-fg);
+    font-size: 12px;
   }
 
   .nv-slot-mermaid-diagram {

@@ -117,7 +117,7 @@ export function PageContentWidgets({
       {slots.map((slot, idx) => {
         if (slot.kind === 'code') return createPortal(<CodeActionsWidget key={`c-${idx}`} host={slot.el} />, slot.el);
         if (slot.kind === 'mermaid') {
-          return createPortal(<MermaidDiagramWidget key={`m-${idx}`} host={slot.el} />, slot.el);
+          return createPortal(<MermaidDiagramWidget key={`m-${idx}`} host={slot.el} aiView={aiView} />, slot.el);
         }
         if (slot.kind === 'secret-block') {
           return createPortal(<SecretBlockActionsWidget key={`sb-${idx}`} host={slot.el} />, slot.el);

@@ -12,7 +12,7 @@ import { Button } from '@web/components/ui/button.tsx';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@web/components/ui/resizable.tsx';
 
 import { hasUnresolvedConflictMarkers } from '../../../../diff/conflictMarkers.ts';
-import { MermaidDiagramWidget } from '../reader/MermaidDiagram.tsx';
+import { MermaidDiagramWidget, type MermaidViewMode } from '../reader/MermaidDiagram.tsx';
 import { CodeActionsWidget } from '../reader/PageContentSlots.tsx';
 
 interface PageEditorProps {
@@ -116,14 +116,35 @@ function EditorToolbar(props: {
   );
 }
 
+interface EditorCodeSlot {
+  el: Element;
+  mermaidIndex: number | null;
+}
+
 function EditorPreviewPane({ html }: { html: string }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const [codeSlots, setCodeSlots] = useState<Element[]>([]);
+  const modeOverridesRef = useRef(new Map<number, MermaidViewMode>());
+  const [codeSlots, setCodeSlots] = useState<EditorCodeSlot[]>([]);
   const [mermaidSlots, setMermaidSlots] = useState<Element[]>([]);
   useLayoutEffect(() => {
     const root = containerRef.current;
     if (!root) return;
-    setCodeSlots([...root.querySelectorAll('.nv-slot-code-actions')]);
+    const mermaidBlocks = [...root.querySelectorAll('.nv-mermaid-block')];
+    const indexByBlock = new Map<Element, number>();
+    mermaidBlocks.forEach((block, idx) => {
+      indexByBlock.set(block, idx);
+      const override = modeOverridesRef.current.get(idx);
+      if (override) {
+        block.setAttribute('data-mermaid-mode', override);
+        block.querySelector('.nv-slot-code-actions')?.setAttribute('data-mermaid-mode', override);
+      }
+    });
+    const nextCodeSlots: EditorCodeSlot[] = [...root.querySelectorAll('.nv-slot-code-actions')].map((el) => {
+      const parentMermaid = el.closest('.nv-mermaid-block');
+      const mermaidIndex = parentMermaid ? (indexByBlock.get(parentMermaid) ?? null) : null;
+      return { el, mermaidIndex };
+    });
+    setCodeSlots(nextCodeSlots);
     setMermaidSlots([...root.querySelectorAll('.nv-slot-mermaid-diagram')]);
   }, [html]);
   return (
@@ -133,7 +154,18 @@ function EditorPreviewPane({ html }: { html: string }) {
         className="prose prose-neutral dark:prose-invert max-w-none nv-prose flex-1 px-8 py-6"
         dangerouslySetInnerHTML={{ __html: html }}
       />
-      {codeSlots.map((el, idx) => createPortal(<CodeActionsWidget key={`ec-${idx}`} host={el} />, el))}
+      {codeSlots.map(({ el, mermaidIndex }, idx) =>
+        createPortal(
+          <CodeActionsWidget
+            key={`ec-${idx}`}
+            host={el}
+            onMermaidModeChange={
+              mermaidIndex !== null ? (next) => modeOverridesRef.current.set(mermaidIndex, next) : undefined
+            }
+          />,
+          el,
+        ),
+      )}
       {mermaidSlots.map((el, idx) => createPortal(<MermaidDiagramWidget key={`em-${idx}`} host={el} />, el))}
     </>
   );

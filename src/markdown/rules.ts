@@ -79,10 +79,16 @@ const parseMermaidModeToken = (raw: string): MermaidViewMode | null => {
 };
 
 export const parseCodeFenceInfo = (info: string): ParsedCodeFenceInfo => {
-  const parts = info.trim().split(/\s+/).filter(Boolean);
+  const trimmed = info.trim();
+  const parts = trimmed.split(/\s+/).filter(Boolean);
+  const firstToken = parts[0] ?? '';
+  if (normalizeCodeLanguage(firstToken) !== 'mermaid') {
+    const cssLang = normalizeCodeLanguage(trimmed).replace(/[^a-z0-9_-]/g, '') || 'plaintext';
+    return { displayLang: trimmed, cssLang, mermaidMode: null };
+  }
   let parsedMode: MermaidViewMode | null = null;
-  const langParts: string[] = [];
-  for (const part of parts) {
+  const langParts: string[] = [firstToken];
+  for (const part of parts.slice(1)) {
     const modeMatch = MERMAID_MODE_RE.exec(part);
     if (modeMatch?.[1] && parsedMode === null) {
       parsedMode = parseMermaidModeToken(modeMatch[1]);
@@ -90,10 +96,7 @@ export const parseCodeFenceInfo = (info: string): ParsedCodeFenceInfo => {
     }
     langParts.push(part);
   }
-  const displayLang = langParts.join(' ');
-  const cssLang = normalizeCodeLanguage(displayLang).replace(/[^a-z0-9_-]/g, '') || 'plaintext';
-  const mermaidMode = cssLang === 'mermaid' ? (parsedMode ?? 'split') : null;
-  return { displayLang, cssLang, mermaidMode };
+  return { displayLang: langParts.join(' '), cssLang: 'mermaid', mermaidMode: parsedMode ?? 'split' };
 };
 
 const JAVA_STRUCTURE_RE =

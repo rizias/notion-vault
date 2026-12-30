@@ -395,4 +395,71 @@ describe('offline media fallback, caching validation, and export pruning', () =>
     expect(result.html).toContain('<p>-</p>');
     expect(result.html).not.toContain('<ul>');
   });
+
+  it.each([
+    ['session-paragraph', 'text'],
+    ['session-callout', 'callout'],
+  ])('preserves manual :::secret blocks in %s through redaction and clean HTML export', (label, blockType) => {
+    makeTempHome(`nv-sec-${label}-`);
+    const { config, vault } = openTestVault();
+    const secretText = ':::secret\nTOP_SECRET_PAYLOAD\n:::';
+    const doc = renderNotionBlocksToMarkdown(
+      `p-${label}`,
+      {
+        block: {
+          [`p-${label}`]: { id: `p-${label}`, type: 'page', content: ['b-sec'] },
+          'b-sec': { id: 'b-sec', type: blockType, properties: { title: [[secretText]] } },
+        },
+        collection: {},
+      },
+      'https://example.test',
+    );
+    vault.upsertPage(makeSeedPage({ id: `p-${label}`, title: label, localMarkdown: doc.markdown }));
+    const redacted = redactPageForAgentDb(vault.db, `p-${label}`, { uiHost: '127.0.0.1', uiPort: 4321 });
+    expect(redacted?.redactedMarkdown).toContain('[REDACTED:block#1]');
+    expect(redacted?.redactedMarkdown).not.toContain('TOP_SECRET_PAYLOAD');
+    const cleanHtml = renderSinglePageHtml(vault.db, config.paths, {
+      pageId: `p-${label}`,
+      mode: 'clean',
+      language: 'en',
+    });
+    expect(cleanHtml.html).not.toContain('TOP_SECRET_PAYLOAD');
+  });
+
+  it.each([
+    ['official-paragraph', 'paragraph'],
+    ['official-callout', 'callout'],
+  ])('preserves manual :::secret blocks in %s through redaction and clean HTML export', (label, blockType) => {
+    makeTempHome(`nv-sec-${label}-`);
+    const { config, vault } = openTestVault();
+    const secretText = ':::secret\nTOP_SECRET_PAYLOAD\n:::';
+    const target: OfficialRenderTarget = {
+      lines: [],
+      children: [],
+      links: new Set(),
+      assets: [],
+      databases: [],
+      blocks: [],
+    };
+    renderOfficialBlocks(
+      [
+        {
+          id: 'b-sec',
+          type: blockType,
+          [blockType]: { rich_text: [{ type: 'text', plain_text: secretText }] },
+        },
+      ],
+      target,
+    );
+    vault.upsertPage(makeSeedPage({ id: `p-${label}`, title: label, localMarkdown: target.lines.join('\n\n') }));
+    const redacted = redactPageForAgentDb(vault.db, `p-${label}`, { uiHost: '127.0.0.1', uiPort: 4321 });
+    expect(redacted?.redactedMarkdown).toContain('[REDACTED:block#1]');
+    expect(redacted?.redactedMarkdown).not.toContain('TOP_SECRET_PAYLOAD');
+    const cleanHtml = renderSinglePageHtml(vault.db, config.paths, {
+      pageId: `p-${label}`,
+      mode: 'clean',
+      language: 'en',
+    });
+    expect(cleanHtml.html).not.toContain('TOP_SECRET_PAYLOAD');
+  });
 });

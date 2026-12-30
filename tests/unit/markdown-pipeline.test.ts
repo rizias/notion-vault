@@ -374,4 +374,13 @@ describe('Mermaid fences and escaped dash projection', () => {
   it('projects escaped literal dash paragraph back to dash', () => {
     expect(projectVisibleMarkdown('\\-').text).toBe('-');
   });
+
+  it.each([
+    ['```js mode=code\nconst x = 1;\n```', 'js mode=code'],
+    ['```mode=preview\nhello\n```', 'mode=preview'],
+  ])('keeps mode= token untouched on non-Mermaid fences: %s', (md, expectedLabel) => {
+    const { html } = renderPageMarkdown(md);
+    expect(html).toContain(`<span class="nv-code-lang">${expectedLabel}</span>`);
+    expect(html).not.toContain('nv-mermaid-block');
+  });
 });

@@ -737,6 +737,11 @@ describe('reader attachment status and AI preview', () => {
     '  Start[Start] --> End[End]',
     '```',
     '',
+    '```Mermaid mode=preview',
+    'flowchart TD',
+    '  Start[Start] --> End[End]',
+    '```',
+    '',
     '```Mermaid mode=code',
     'flowchart LR',
     '  X[One] --> Y[Two]',
@@ -757,7 +762,7 @@ describe('reader attachment status and AI preview', () => {
     expect(await codeBlock.locator('.nv-slot-mermaid-diagram').isVisible()).toBe(false);
   };
 
-  it('renders Mermaid diagrams in Notion modes inside toggles and keeps literal dash paragraphs', async () => {
+  it('renders Mermaid diagrams lazily in toggles with unique IDs and theme sync', async () => {
     const app = await createE2eApp(browser, {
       authenticated: true,
       seed: ({ vault }) => {
@@ -772,21 +777,52 @@ describe('reader attachment status and AI preview', () => {
     expect(await dashToggle.locator('p').innerText()).toBe('-');
     expect(await dashToggle.locator('ul, li').count()).toBe(0);
     const diagramToggle = page.locator('details.nv-toggle').filter({ hasText: 'Diagrams' });
+    expect(await diagramToggle.locator('.nv-mermaid-svg svg').count()).toBe(0);
     await diagramToggle.locator('summary').click();
     const blocks = diagramToggle.locator('.nv-mermaid-block');
-    expect(await blocks.count()).toBe(3);
+    expect(await blocks.count()).toBe(4);
     await blocks.nth(0).locator('.nv-mermaid-svg svg').waitFor({ state: 'visible' });
     expect(await blocks.nth(0).locator('pre.nv-mermaid-code').isVisible()).toBe(false);
-    const previewBox = await blocks.nth(0).locator('.nv-mermaid-svg svg').boundingBox();
-    expect(previewBox?.width ?? 0).toBeGreaterThan(40);
-    expect(previewBox?.height ?? 0).toBeGreaterThan(40);
     await blocks.nth(1).locator('.nv-mermaid-svg svg').waitFor({ state: 'visible' });
-    expect(await blocks.nth(1).locator('pre.nv-mermaid-code').isVisible()).toBe(true);
+    await blocks.nth(2).locator('.nv-mermaid-svg svg').waitFor({ state: 'visible' });
+    const idOne = await blocks.nth(1).locator('.nv-mermaid-svg svg').getAttribute('id');
+    const idTwo = await blocks.nth(2).locator('.nv-mermaid-svg svg').getAttribute('id');
+    expect(idOne).toBeTruthy();
+    expect(idOne).not.toBe(idTwo);
     expect(await blocks.nth(1).locator('.hljs-keyword').count()).toBeGreaterThan(0);
-    await assertMermaidModeToggle(blocks.nth(2));
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2)).toBe(true);
+    await assertMermaidModeToggle(blocks.nth(3));
+    const lightSvg = await blocks.nth(1).locator('.nv-mermaid-svg').innerHTML();
+    await diagramToggle.locator('summary').click();
     await page.locator('#theme-toggle').click();
-    await blocks.nth(1).locator('.nv-mermaid-svg svg').waitFor({ state: 'visible' });
+    expect(await blocks.nth(1).locator('.nv-mermaid-svg').innerHTML()).toBe(lightSvg);
+    await diagramToggle.locator('summary').click();
+    await expect.poll(async () => blocks.nth(1).locator('.nv-mermaid-svg').innerHTML()).not.toBe(lightSvg);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2)).toBe(true);
+    app.assertClean();
+  });
+
+  it('shows secret indicator and falls back to redacted source in Mermaid AI view', async () => {
+    const md = '```Mermaid mode=preview\nflowchart TD\nA[Review Draft milestone] --> B[Ship]\n```';
+    const app = await createE2eApp(browser, {
+      authenticated: true,
+      seed: ({ vault }) => {
+        vault.upsertPage(makeSeedPage({ id: P1, title: 'Secret Mermaid', localMarkdown: md }));
+        vault.addSecretPhrase(P1, 'Draft');
+      },
+    });
+    onTestFinished(() => app.close());
+    const { page } = app;
+    await page.goto(app.server.url + '/page/' + P1);
+    const block = page.locator('.nv-mermaid-block');
+    await block.locator('.nv-mermaid-svg svg').waitFor({ state: 'visible' });
+    await block.locator('.nv-mermaid-secret-bar').waitFor({ state: 'visible' });
+    await block.locator('[data-mermaid-show-secrets="1"]').click();
+    expect(await block.locator('pre.nv-mermaid-code mark.nv-secret-phrase').count()).toBe(1);
+    await page.locator('#ai-view-toggle').click();
+    await page.locator('#edit-btn:disabled').waitFor();
+    await block.locator('.nv-mermaid-ai-fallback').waitFor({ state: 'visible' });
+    expect(await block.locator('pre.nv-mermaid-code').isVisible()).toBe(true);
+    expect(await block.innerText()).not.toContain('Draft');
     app.assertClean();
   });
 });

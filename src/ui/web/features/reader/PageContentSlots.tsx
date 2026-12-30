@@ -1,6 +1,6 @@
 import type { TFunction } from 'i18next';
 import { BotOff, Check, Copy, Download, ExternalLink, Eye, EyeOff, Lock, LockOpen, WrapText } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { apiAction, getActiveApiProfile } from '@web/api/client.ts';
@@ -50,13 +50,32 @@ const localizeAssetReason = (reason: string, t: TFunction): string => {
   return reason;
 };
 
-export function CodeActionsWidget({ host }: { host: Element }) {
+export function CodeActionsWidget({
+  host,
+  onMermaidModeChange,
+}: {
+  host: Element;
+  onMermaidModeChange?: (next: MermaidViewMode) => void;
+}) {
   const { t } = useTranslation();
   const [wrapped, setWrapped] = useState(true);
   const [mermaidMode, setMermaidMode] = useState<MermaidViewMode | null>(() =>
     parseMermaidMode(host.getAttribute('data-mermaid-mode')),
   );
   const { copied, copy } = useCopyFeedback();
+
+  useEffect(() => {
+    const block = host.closest('.nv-mermaid-block');
+    if (!block) return;
+    const sync = () => {
+      const next = parseMermaidMode(block.getAttribute('data-mermaid-mode'));
+      if (next !== null) setMermaidMode(next);
+    };
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(block, { attributes: true, attributeFilter: ['data-mermaid-mode'] });
+    return () => observer.disconnect();
+  }, [host]);
 
   const toggleWrap = () => {
     const block = host.closest('.nv-code-block');
@@ -67,6 +86,7 @@ export function CodeActionsWidget({ host }: { host: Element }) {
   const changeMermaidMode = (next: MermaidViewMode) => {
     host.closest('.nv-mermaid-block')?.setAttribute('data-mermaid-mode', next);
     setMermaidMode(next);
+    onMermaidModeChange?.(next);
   };
 
   const handleCopy = () => {

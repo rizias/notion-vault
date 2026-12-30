@@ -214,4 +214,82 @@ describe('Mermaid preview formats and literal plain-text markers', () => {
     const html = renderPageMarkdown(target.lines.join('\n\n')).html;
     expect(html.trim()).toBe('<p>-</p>');
   });
+
+  it.each([
+    [['-', [['b']]], '<strong>-</strong>'],
+    [['-', [['i']]], '<em>-</em>'],
+    [['---', [['b']]], '<strong>---</strong>'],
+    [['    -'], '-'],
+    [['\t-'], '-'],
+    [['[task]: complete'], '[task]: complete'],
+    [['[12:30]: Lunch'], '[12:30]: Lunch'],
+    [['-\r\nnext'], '<p>-'],
+    [['1.\r\nstep'], '<p>1.'],
+    [['---\r\nbody'], '<p>---'],
+    [['#\r\nhello'], '<p>#'],
+    [['x\n2. next', [['c']]], '<code>x 2. next</code>'],
+  ])('preserves formatting and escapes tricky session plain-text blocks: %j', (part, expectedHtml) => {
+    const rendered = renderNotionBlocksToMarkdown(
+      'root-edge',
+      {
+        block: {
+          'root-edge': { id: 'root-edge', type: 'page', content: ['txt-e'] },
+          'txt-e': { id: 'txt-e', type: 'text', properties: { title: [part] } },
+        },
+        collection: {},
+      },
+      origin,
+    );
+    const html = renderPageMarkdown(rendered.markdown).html;
+    expect(html).toContain(expectedHtml);
+    expect(html).not.toContain('<ul>');
+    expect(html).not.toContain('<ol>');
+    expect(html).not.toContain('<pre>');
+    expect(html).not.toContain('<hr>');
+    expect(html).not.toContain('<h1>');
+    expect(html).not.toContain('2\\. next');
+  });
+
+  it('preserves bold dashes, CRLF markers, multiline inline code, and reference lines in official driver', () => {
+    const target: OfficialRenderTarget = {
+      lines: [],
+      children: [],
+      links: new Set(),
+      assets: [],
+      databases: [],
+      blocks: [],
+    };
+    renderOfficialBlocks(
+      [
+        {
+          id: 'p-1',
+          type: 'paragraph',
+          paragraph: { rich_text: [{ type: 'text', plain_text: '-', annotations: { bold: true } }] },
+        },
+        {
+          id: 'p-2',
+          type: 'paragraph',
+          paragraph: { rich_text: [{ type: 'text', plain_text: '-\r\nnext' }] },
+        },
+        {
+          id: 'p-3',
+          type: 'paragraph',
+          paragraph: { rich_text: [{ type: 'text', plain_text: 'x\n2. next', annotations: { code: true } }] },
+        },
+        {
+          id: 'p-4',
+          type: 'paragraph',
+          paragraph: { rich_text: [{ type: 'text', plain_text: '[task]: complete' }] },
+        },
+      ],
+      target,
+    );
+    const html = renderPageMarkdown(target.lines.join('\n\n')).html;
+    expect(html).toContain('<strong>-</strong>');
+    expect(html).toContain('<p>-\nnext</p>');
+    expect(html).toContain('<code>x 2. next</code>');
+    expect(html).toContain('<p>[task]: complete</p>');
+    expect(html).not.toContain('<ul>');
+    expect(html).not.toContain('2\\. next');
+  });
 });
