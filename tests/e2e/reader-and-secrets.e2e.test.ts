@@ -783,7 +783,11 @@ describe('reader attachment status and AI preview', () => {
     expect(await blocks.count()).toBe(4);
     await blocks.nth(0).locator('.nv-mermaid-svg svg').waitFor({ state: 'visible' });
     expect(await blocks.nth(0).locator('pre.nv-mermaid-code').isVisible()).toBe(false);
+    const previewBox = await blocks.nth(0).locator('.nv-mermaid-svg svg').boundingBox();
+    expect(previewBox?.width ?? 0).toBeGreaterThan(40);
+    expect(previewBox?.height ?? 0).toBeGreaterThan(40);
     await blocks.nth(1).locator('.nv-mermaid-svg svg').waitFor({ state: 'visible' });
+    expect(await blocks.nth(1).locator('pre.nv-mermaid-code').isVisible()).toBe(true);
     await blocks.nth(2).locator('.nv-mermaid-svg svg').waitFor({ state: 'visible' });
     const idOne = await blocks.nth(1).locator('.nv-mermaid-svg svg').getAttribute('id');
     const idTwo = await blocks.nth(2).locator('.nv-mermaid-svg svg').getAttribute('id');
@@ -816,8 +820,10 @@ describe('reader attachment status and AI preview', () => {
     const block = page.locator('.nv-mermaid-block');
     await block.locator('.nv-mermaid-svg svg').waitFor({ state: 'visible' });
     await block.locator('.nv-mermaid-secret-bar').waitFor({ state: 'visible' });
+    expect(await block.locator('pre.nv-mermaid-code').isVisible()).toBe(false);
     await block.locator('[data-mermaid-show-secrets="1"]').click();
-    expect(await block.locator('pre.nv-mermaid-code mark.nv-secret-phrase').count()).toBe(1);
+    expect(await block.locator('pre.nv-mermaid-code').isVisible()).toBe(true);
+    expect(await block.locator('pre.nv-mermaid-code mark.nv-secret-phrase').isVisible()).toBe(true);
     await page.locator('#ai-view-toggle').click();
     await page.locator('#edit-btn:disabled').waitFor();
     await block.locator('.nv-mermaid-ai-fallback').waitFor({ state: 'visible' });

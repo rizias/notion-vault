@@ -70,7 +70,9 @@ export const escapeParagraphMarkdown = (text: string): string => {
       continue;
     }
     if (openBacktickLen > 0) {
-      out.push(line);
+      const prev = out.at(-1);
+      if (prev !== undefined && line.trim() !== '') out[out.length - 1] = `${prev} ${line}`;
+      else out.push(line);
       openBacktickLen = advanceBacktickState(line, openBacktickLen);
       continue;
     }

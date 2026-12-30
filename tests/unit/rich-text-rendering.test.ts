@@ -228,6 +228,8 @@ describe('Mermaid preview formats and literal plain-text markers', () => {
     [['---\r\nbody'], '<p>---'],
     [['#\r\nhello'], '<p>#'],
     [['x\n2. next', [['c']]], '<code>x 2. next</code>'],
+    [['x\n1. next', [['c']]], '<code>x 1. next</code>'],
+    [['x\n- item', [['c']]], '<code>x - item</code>'],
   ])('preserves formatting and escapes tricky session plain-text blocks: %j', (part, expectedHtml) => {
     const rendered = renderNotionBlocksToMarkdown(
       'root-edge',
@@ -248,6 +250,7 @@ describe('Mermaid preview formats and literal plain-text markers', () => {
     expect(html).not.toContain('<hr>');
     expect(html).not.toContain('<h1>');
     expect(html).not.toContain('2\\. next');
+    expect(html).not.toContain('1\\. next');
   });
 
   it('preserves bold dashes, CRLF markers, multiline inline code, and reference lines in official driver', () => {
@@ -291,5 +294,6 @@ describe('Mermaid preview formats and literal plain-text markers', () => {
     expect(html).toContain('<p>[task]: complete</p>');
     expect(html).not.toContain('<ul>');
     expect(html).not.toContain('2\\. next');
+    expect(html).not.toContain('1\\. next');
   });
 });
