@@ -1,0 +1,10 @@
+node_modules/
+dist/
+coverage/
+.env
+*.log
+!AGENTS.md
+!openspec/specs/
+!openspec/specs/**
+!openspec/changes/**/specs/
+!openspec/changes/**/specs/**

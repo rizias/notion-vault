@@ -1,0 +1,7 @@
+{
+  "entry": ["src/cli/index.ts", "src/ui/web/main.tsx", "tests/**/*.test.ts"],
+  "project": ["src/**/*.ts", "src/ui/web/**/*.{ts,tsx}", "tests/**/*.ts"],
+  "ignore": ["scripts/**"],
+  "ignoreDependencies": ["tailwindcss", "@tailwindcss/typography"],
+  "ignoreExportsUsedInFile": true
+}

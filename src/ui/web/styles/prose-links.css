@@ -1,0 +1,81 @@
+@layer utilities {
+  .nv-prose a.nv-page-link-ref {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--fg);
+    font-weight: 500;
+    text-decoration: none;
+    border: 0;
+    padding: 2px 4px;
+    border-radius: 4px;
+    line-height: 1.45;
+  }
+
+  .nv-page-link-title {
+    border-bottom: 1px solid rgba(55, 53, 47, 0.16);
+  }
+
+  :root.dark .nv-page-link-title {
+    border-bottom-color: rgba(255, 255, 255, 0.2);
+  }
+
+  .nv-prose a.nv-page-link-ref:hover {
+    background: var(--bg-hover);
+  }
+
+  .nv-page-link-icon {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+  }
+
+  .nv-page-link-img {
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    object-fit: contain;
+    border-radius: 3px;
+  }
+
+  .nv-page-link-arrow {
+    position: absolute;
+    right: -3px;
+    bottom: -2px;
+    font-size: 9px;
+    font-weight: 700;
+    background: var(--bg);
+    color: var(--fg-muted);
+    border-radius: 2px;
+    padding: 0 1px;
+  }
+
+  .nv-block-wrap {
+    position: relative;
+    border-radius: 6px;
+  }
+
+  .nv-block-wrap.is-ai-hidden {
+    border-left: 3px solid var(--secret-fg);
+    background: var(--secret-bg);
+    padding: 4px 10px;
+    margin: 6px 0;
+  }
+
+  .nv-block-ai-btn {
+    position: absolute;
+    left: -26px;
+    top: 4px;
+    opacity: 0;
+  }
+
+  .nv-block-wrap:hover > .nv-slot-block-ai > .nv-block-ai-btn,
+  .nv-block-ai-btn.is-active,
+  .nv-block-ai-btn:focus-visible {
+    opacity: 1;
+  }
+}

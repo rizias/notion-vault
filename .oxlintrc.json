@@ -1,0 +1,114 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "import", "oxc"],
+  "jsPlugins": [
+    { "name": "local", "specifier": "./eslint.config.mjs" },
+    { "name": "@stylistic", "specifier": "@stylistic/eslint-plugin" }
+  ],
+  "categories": { "correctness": "error" },
+  "options": {
+    "respectEslintDisableDirectives": false,
+    "typeAware": true
+  },
+  "ignorePatterns": ["dist/**", "coverage/**", ".claude/**"],
+  "rules": {
+    "local/no-comments": "error",
+    "local/no-raw-ui-html": "error",
+    "local/no-button-size-override": "error",
+    "local/agent-read-boundary": "error",
+    "local/no-logic-in-tests": "error",
+    "local/max-test-case-lines": "error",
+    "local/domain-test-filenames": "error",
+    "local/no-node-child-process": "error",
+    "local/no-cli-spawn": "error",
+    "local/no-subprocess-in-fast-tests": "error",
+    "local/no-markdown-parsing-outside-markdown-layer": "error",
+    "local/no-cross-layer-imports": "error",
+    "local/no-library-monkey-patch": "error",
+    "local/no-unsafe-json-parse": "error",
+    "local/no-handrolled-badge": "error",
+    "local/require-table-frame": "error",
+    "local/no-silent-ui-slice": "error",
+    "local/no-unbounded-pages-scan": "error",
+    "complexity": ["error", 15],
+    "@stylistic/max-len": ["error", { "code": 120, "ignoreUrls": true, "ignoreRegExpLiterals": true }],
+    "no-var": "error",
+    "prefer-const": "error",
+    "prefer-rest-params": "error",
+    "prefer-spread": "error",
+    "typescript/ban-ts-comment": "error",
+    "no-array-constructor": "error",
+    "typescript/no-duplicate-enum-values": "error",
+    "typescript/no-empty-object-type": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/no-non-null-assertion": "error",
+    "typescript/consistent-type-assertions": ["error", { "assertionStyle": "never" }],
+    "typescript/no-extra-non-null-assertion": "error",
+    "typescript/no-misused-new": "error",
+    "typescript/no-namespace": "error",
+    "typescript/no-non-null-asserted-optional-chain": "error",
+    "typescript/no-require-imports": "error",
+    "typescript/no-this-alias": "error",
+    "typescript/no-unnecessary-type-constraint": "error",
+    "typescript/no-unsafe-declaration-merging": "error",
+    "typescript/no-unsafe-function-type": "error",
+    "no-unused-expressions": "error",
+    "no-unused-vars": ["error", { "argsIgnorePattern": "^_" }],
+    "typescript/no-wrapper-object-types": "error",
+    "typescript/prefer-as-const": "error",
+    "typescript/prefer-namespace-keyword": "error",
+    "typescript/triple-slash-reference": "error",
+    "typescript/switch-exhaustiveness-check": "error",
+    "typescript/no-floating-promises": "error",
+    "typescript/no-misused-promises": "error",
+    "typescript/await-thenable": "error",
+    "typescript/no-unsafe-assignment": "error",
+    "typescript/no-unsafe-argument": "error",
+    "typescript/no-unsafe-member-access": "error",
+    "typescript/no-unsafe-call": "error",
+    "typescript/no-unsafe-return": "error",
+    "typescript/no-unsafe-type-assertion": "error",
+    "typescript/no-unnecessary-type-assertion": "error",
+    "typescript/use-unknown-in-catch-callback-variable": "error",
+    "import/no-cycle": "error"
+  },
+  "overrides": [
+    {
+      "files": ["src/**"],
+      "rules": {
+        "max-lines": ["error", { "max": 500, "skipBlankLines": true, "skipComments": true }],
+        "max-lines-per-function": ["error", { "max": 80, "skipBlankLines": true, "skipComments": true }],
+        "max-depth": ["error", 3]
+      }
+    },
+    {
+      "files": ["src/ui/web/components/ui/**/*.tsx", "src/ui/web/components/ui/**/*.ts"],
+      "rules": {
+        "max-lines-per-function": "off",
+        "max-depth": "off",
+        "complexity": "off",
+        "typescript/consistent-type-assertions": "off",
+        "typescript/no-unsafe-type-assertion": "off"
+      }
+    },
+    {
+      "files": ["tests/**"],
+      "plugins": ["vitest"],
+      "rules": {
+        "vitest/no-focused-tests": "error",
+        "vitest/no-disabled-tests": "error",
+        "vitest/warn-todo": "error"
+      }
+    },
+    {
+      "files": ["eslint.config.mjs", "scripts/**/*.mjs"],
+      "rules": {
+        "typescript/no-unsafe-assignment": "off",
+        "typescript/no-unsafe-argument": "off",
+        "typescript/no-unsafe-member-access": "off",
+        "typescript/no-unsafe-call": "off",
+        "typescript/no-unsafe-return": "off"
+      }
+    }
+  ]
+}

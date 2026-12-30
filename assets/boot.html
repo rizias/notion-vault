@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Notion Vault</title>
+    <link
+      id="nv-boot-favicon"
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA1MTIgNTEyIiB3aWR0aD0iNTEyIiBoZWlnaHQ9IjUxMiIgZmlsbD0ibm9uZSI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9Im4wMy10aWxlIiB4MT0iNjQiIHkxPSIzNiIgeDI9IjQ0OCIgeTI9IjQ4NCIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjRkZGRkZGIi8+CiAgICAgIDxzdG9wIG9mZnNldD0iNTUlIiBzdG9wLWNvbG9yPSIjRjhGN0YzIi8+CiAgICAgIDxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI0VDRTlFMCIvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0ibjAzLWZhY2UiIHgxPSIxNDAiIHkxPSIxMzAiIHgyPSIzOTAiIHkyPSIzODAiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iI0ZGRkZGRiIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiNGNUYzRUMiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9Im4wMy1ibHVlIiB4MT0iMjg2IiB5MT0iMjg2IiB4Mj0iNDU4IiB5Mj0iNDU4IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiMzNTk1RjAiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSI1NSUiIHN0b3AtY29sb3I9IiMyMzgzRTIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjMTc2NkI4Ii8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogIDwvZGVmcz4KICA8cGF0aCBkPSJNIDE1NiAxOCBIIDM1NiBDIDQ0NyAxOCwgNDk0IDY1LCA0OTQgMTU2IFYgMzU2IEMgNDk0IDQ0NywgNDQ3IDQ5NCwgMzU2IDQ5NCBIIDE1NiBDIDY1IDQ5NCwgMTggNDQ3LCAxOCAzNTYgViAxNTYgQyAxOCA2NSwgNjUgMTgsIDE1NiAxOCBaIiBmaWxsPSJ1cmwoI24wMy10aWxlKSIvPgogIDxwYXRoIGQ9Ik0gMTU3IDIxIEggMzU1IEMgNDQ1IDIxLCA0OTEgNjcsIDQ5MSAxNTcgViAzNTUgQyA0OTEgNDQ1LCA0NDUgNDkxLCAzNTUgNDkxIEggMTU3IEMgNjcgNDkxLCAyMSA0NDUsIDIxIDM1NSBWIDE1NyBDIDIxIDY3LCA2NyAyMSwgMTU3IDIxIFoiIHN0cm9rZT0iIzE5MTkxOSIgc3Ryb2tlLW9wYWNpdHk9IjAuMjIiIHN0cm9rZS13aWR0aD0iNiIvPgogIDxwYXRoIGQ9Ik0gMTU3IDI0IEggMzU1IEMgNDQzIDI0LCA0ODggNjksIDQ4OCAxNTcgViAzNTUgQyA0ODggNDQzLCA0NDMgNDg4LCAzNTUgNDg4IEggMTU3IEMgNjkgNDg4LCAyNCA0NDMsIDI0IDM1NSBWIDE1NyBDIDI0IDY5LCA2OSAyNCwgMTU3IDI0IFoiIHN0cm9rZT0iI0ZGRkZGRiIgc3Ryb2tlLW9wYWNpdHk9IjAuODUiIHN0cm9rZS13aWR0aD0iMi41Ii8+CiAgPHBhdGggZD0iTSA2MiA5MiBDIDYyIDc0LjY0LCA3Mi42MSA2My4yMSwgODkuOTIgNjEuOTMgTCAyODguMDggNDcuMjUgQyAzMDYuNjMgNDUuODgsIDMyNy4yNyA1MS42NywgMzQyLjQgNjIuNDkgTCAzODYuNDggOTQuMDMgQyAzOTguNTggMTAyLjY5LCA0MDYgMTE3LjEyLCA0MDYgMTMyIEwgNDA2IDM0OCBDIDQwNiAzNjUuMzYsIDM5NS4zOSAzNzYuNzksIDM3OC4wOCAzNzguMDcgTCAxNjEuOTMgMzk0LjA4IEMgMTQ1Ljg1IDM5NS4yNywgMTI4LjUzIDM4OS41NCwgMTE2LjMzIDM3OC45OSBMIDgzLjE4IDM1MC4zMiBDIDcwLjA1IDMzOC45NiwgNjIgMzIxLjM2LCA2MiAzMDQgWiIgZmlsbD0iIzE0MTQxMyIvPgogIDxsaW5lIHgxPSI3NyIgeTE9Ijc3IiB4Mj0iMTMzIiB5Mj0iMTI1LjQ4IiBzdHJva2U9IiNGQUY5RjYiIHN0cm9rZS13aWR0aD0iOSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPHBhdGggZD0iTSAxNDMgMTUyLjQ4IEMgMTQzIDE0MS4zMiwgMTQ5LjgyIDEzMy45OCwgMTYwLjk1IDEzMy4xNSBMIDM2OC4wNSAxMTcuODEgQyAzNzkuMTggMTE2Ljk5LCAzODYgMTIzLjMyLCAzODYgMTM0LjQ4IEwgMzg2IDMzNy40OCBDIDM4NiAzNDkuODgsIDM3OC40MiAzNTguMDQsIDM2Ni4wNSAzNTguOTYgTCAxNjAuOTUgMzc0LjE1IEMgMTQ5LjgyIDM3NC45OCwgMTQzIDM2OC42NCwgMTQzIDM1Ny40OCBaIiBmaWxsPSJ1cmwoI24wMy1mYWNlKSIvPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDI2NC41LCAyNDUuOTgpIHNrZXdZKC00LjI0KSBzY2FsZSgwLjg0KSI+CiAgICA8cGF0aCBkPSJNIC04NyAtMTAwIEggLTI0IEwgNDUgMjAgViAtNzEgUSA0NSAtODMgMzMgLTgzIEggMjcgQSA4LjUgOC41IDAgMCAxIDI3IC0xMDAgSCA4OSBBIDguNSA4LjUgMCAwIDEgODkgLTgzIEggODMgUSA3MSAtODMgNzEgLTcxIFYgOTAgUSA3MSAxMDAgNTkgMTAwIEggMzQgTCAtNDMgLTM0IFYgNzEgUSAtNDMgODMgLTMxIDgzIEggLTI1IEEgOC41IDguNSAwIDAgMSAtMjUgMTAwIEggLTg3IEEgOC41IDguNSAwIDAgMSAtODcgODMgSCAtODEgUSAtNjkgODMgLTY5IDcxIFYgLTcxIFEgLTY5IC04MyAtODEgLTgzIEggLTg3IEEgOC41IDguNSAwIDAgMSAtODcgLTEwMCBaIiBmaWxsPSIjMTQxNDEzIi8+CiAgPC9nPgoKICA8cmVjdCB4PSIyNzciIHk9IjI3NyIgd2lkdGg9IjE5MCIgaGVpZ2h0PSIxOTAiIHJ4PSI1MCIgZmlsbD0iI0Y2RjVGMCIvPgogIDxyZWN0IHg9IjI4NiIgeT0iMjg2IiB3aWR0aD0iMTcyIiBoZWlnaHQ9IjE3MiIgcng9IjQyIiBmaWxsPSJ1cmwoI24wMy1ibHVlKSIgc3Ryb2tlPSIjMTQxNDEzIiBzdHJva2Utd2lkdGg9IjEwIi8+CgogIDxwYXRoIGQ9Ik0gMzQyIDM3MCBWIDM0NiBBIDMwIDMwIDAgMCAxIDQwMiAzNDYgViAzNzAiIHN0cm9rZT0iI0ZGRkZGRiIgc3Ryb2tlLXdpZHRoPSIxNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPHJlY3QgeD0iMzI2IiB5PSIzNjQiIHdpZHRoPSI5MiIgaGVpZ2h0PSI2OCIgcng9IjE4IiBmaWxsPSIjRkZGRkZGIi8+CiAgPGNpcmNsZSBjeD0iMzcyIiBjeT0iMzkyIiByPSIxMS41IiBmaWxsPSIjMTQxNDEzIi8+CiAgPHBhdGggZD0iTSAzNjYgMzk3IEwgMzYyLjUgNDE5IEggMzgxLjUgTCAzNzggMzk3IFoiIGZpbGw9IiMxNDE0MTMiLz4KPC9zdmc+"
+    />
+    <style>
+      :root {
+        --bg: #ffffff;
+        --fg: #37352f;
+        --muted: #787774;
+        --border: #e9e9e7;
+        --accent: #1360be;
+        --danger: #b42318;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #191919;
+          --fg: #e2e2e0;
+          --muted: #9b9a97;
+          --border: #2f2f2f;
+          --accent: #529cca;
+          --danger: #ff9c9c;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: var(--bg);
+        color: var(--fg);
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+      }
+      .shell {
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 16px;
+        padding: 24px;
+        text-align: center;
+      }
+      .badge {
+        width: 52px;
+        height: 52px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .badge svg {
+        width: 52px;
+        height: 52px;
+        display: block;
+      }
+      .title {
+        font-size: 20px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .spinner {
+        width: 16px;
+        height: 16px;
+        border: 2px solid var(--border);
+        border-top-color: var(--accent);
+        border-radius: 50%;
+        animation: spin 0.75s linear infinite;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      .error-box {
+        display: none;
+        flex-direction: column;
+        align-items: center;
+        gap: 10px;
+        max-width: 420px;
+      }
+      .error-text {
+        color: var(--danger);
+        font-size: 14px;
+        line-height: 1.45;
+      }
+      .hint {
+        color: var(--muted);
+        font-size: 12px;
+      }
+      button {
+        margin-top: 4px;
+        border: 1px solid var(--border);
+        background: var(--fg);
+        color: var(--bg);
+        border-radius: 6px;
+        padding: 8px 16px;
+        font-size: 13px;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      .is-error .spinner,
+      .is-error #status {
+        display: none;
+      }
+      .is-error .error-box {
+        display: flex;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app" class="shell">
+      <div class="badge">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+          <defs>
+            <linearGradient id="n03-tile" x1="64" y1="36" x2="448" y2="484" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#FFFFFF" />
+              <stop offset="55%" stop-color="#F8F7F3" />
+              <stop offset="100%" stop-color="#ECE9E0" />
+            </linearGradient>
+            <linearGradient id="n03-face" x1="140" y1="130" x2="390" y2="380" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#FFFFFF" />
+              <stop offset="100%" stop-color="#F5F3EC" />
+            </linearGradient>
+            <linearGradient id="n03-blue" x1="286" y1="286" x2="458" y2="458" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#3595F0" />
+              <stop offset="55%" stop-color="#2383E2" />
+              <stop offset="100%" stop-color="#1766B8" />
+            </linearGradient>
+          </defs>
+          <path
+            d="M 156 18 H 356 C 447 18, 494 65, 494 156 V 356 C 494 447, 447 494, 356 494 H 156 C 65 494, 18 447, 18 356 V 156 C 18 65, 65 18, 156 18 Z"
+            fill="url(#n03-tile)"
+          />
+          <path
+            d="M 157 21 H 355 C 445 21, 491 67, 491 157 V 355 C 491 445, 445 491, 355 491 H 157 C 67 491, 21 445, 21 355 V 157 C 21 67, 67 21, 157 21 Z"
+            stroke="#191919"
+            stroke-opacity="0.22"
+            stroke-width="6"
+          />
+          <path
+            d="M 157 24 H 355 C 443 24, 488 69, 488 157 V 355 C 488 443, 443 488, 355 488 H 157 C 69 488, 24 443, 24 355 V 157 C 24 69, 69 24, 157 24 Z"
+            stroke="#FFFFFF"
+            stroke-opacity="0.85"
+            stroke-width="2.5"
+          />
+          <path
+            d="M 62 92 C 62 74.64, 72.61 63.21, 89.92 61.93 L 288.08 47.25 C 306.63 45.88, 327.27 51.67, 342.4 62.49 L 386.48 94.03 C 398.58 102.69, 406 117.12, 406 132 L 406 348 C 406 365.36, 395.39 376.79, 378.08 378.07 L 161.93 394.08 C 145.85 395.27, 128.53 389.54, 116.33 378.99 L 83.18 350.32 C 70.05 338.96, 62 321.36, 62 304 Z"
+            fill="#141413"
+          />
+          <line x1="77" y1="77" x2="133" y2="125.48" stroke="#FAF9F6" stroke-width="9" stroke-linecap="round" />
+          <path
+            d="M 143 152.48 C 143 141.32, 149.82 133.98, 160.95 133.15 L 368.05 117.81 C 379.18 116.99, 386 123.32, 386 134.48 L 386 337.48 C 386 349.88, 378.42 358.04, 366.05 358.96 L 160.95 374.15 C 149.82 374.98, 143 368.64, 143 357.48 Z"
+            fill="url(#n03-face)"
+          />
+          <g transform="translate(264.5, 245.98) skewY(-4.24) scale(0.84)">
+            <path
+              d="M -87 -100 H -24 L 45 20 V -71 Q 45 -83 33 -83 H 27 A 8.5 8.5 0 0 1 27 -100 H 89 A 8.5 8.5 0 0 1 89 -83 H 83 Q 71 -83 71 -71 V 90 Q 71 100 59 100 H 34 L -43 -34 V 71 Q -43 83 -31 83 H -25 A 8.5 8.5 0 0 1 -25 100 H -87 A 8.5 8.5 0 0 1 -87 83 H -81 Q -69 83 -69 71 V -71 Q -69 -83 -81 -83 H -87 A 8.5 8.5 0 0 1 -87 -100 Z"
+              fill="#141413"
+            />
+          </g>
+
+          <rect x="277" y="277" width="190" height="190" rx="50" fill="#F6F5F0" />
+          <rect
+            x="286"
+            y="286"
+            width="172"
+            height="172"
+            rx="42"
+            fill="url(#n03-blue)"
+            stroke="#141413"
+            stroke-width="10"
+          />
+
+          <path
+            d="M 342 370 V 346 A 30 30 0 0 1 402 346 V 370"
+            stroke="#FFFFFF"
+            stroke-width="16"
+            stroke-linecap="round"
+          />
+          <rect x="326" y="364" width="92" height="68" rx="18" fill="#FFFFFF" />
+          <circle cx="372" cy="392" r="11.5" fill="#141413" />
+          <path d="M 366 397 L 362.5 419 H 381.5 L 378 397 Z" fill="#141413" />
+        </svg>
+      </div>
+      <div class="title">Notion Vault</div>
+      <div class="row">
+        <div class="spinner" aria-hidden="true"></div>
+        <div id="status">Starting Notion Vault…</div>
+      </div>
+      <div class="error-box">
+        <div id="err-msg" class="error-text"></div>
+        <div id="err-hint" class="hint"></div>
+        <button id="retry-btn" type="button">Retry</button>
+      </div>
+    </div>
+    <script>
+      (function () {
+        var params = new URLSearchParams(window.location.search);
+        var lang = params.get('lang') || (navigator.language && navigator.language.indexOf('ru') === 0 ? 'ru' : 'en');
+        var isRu = lang === 'ru';
+        var plat = (params.get('platform') || navigator.platform || '').toLowerCase();
+        var isWin = plat.indexOf('win') !== -1;
+        var logDir = isWin ? '%USERPROFILE%\\.notion-vault\\' : '~/.notion-vault/';
+        document.documentElement.lang = isRu ? 'ru' : 'en';
+        var copy = isRu
+          ? {
+              start: 'Запуск Notion Vault…',
+              build: 'Сборка обновления Notion Vault…',
+              restart: 'Перезапуск Notion Vault…',
+              timeout: 'Сервер не успел запуститься за 25 секунд.',
+              hint: 'Подробности в ' + logDir + 'ui-error.log',
+              retry: 'Повторить',
+            }
+          : {
+              start: 'Starting Notion Vault…',
+              build: 'Building Notion Vault update…',
+              restart: 'Restarting Notion Vault…',
+              timeout: 'Server did not become ready within 25 seconds.',
+              hint: 'See ' + logDir + 'ui-error.log for details.',
+              retry: 'Retry',
+            };
+        var appEl = document.getElementById('app');
+        var statusEl = document.getElementById('status');
+        var errMsgEl = document.getElementById('err-msg');
+        var errHintEl = document.getElementById('err-hint');
+        var retryBtn = document.getElementById('retry-btn');
+        retryBtn.textContent = copy.retry;
+        errHintEl.textContent = copy.hint;
+        retryBtn.addEventListener('click', function () {
+          window.location.reload();
+        });
+        var setPhase = function (phase) {
+          statusEl.textContent = copy[phase] || copy.start;
+        };
+        setPhase(params.get('phase') || 'start');
+        var showError = function (msg, hintFile, allowRetry) {
+          appEl.classList.add('is-error');
+          errMsgEl.textContent = msg;
+          if (hintFile) {
+            errHintEl.textContent = isRu
+              ? 'Подробности в ' + logDir + hintFile
+              : 'See ' + logDir + hintFile + ' for details.';
+          }
+          retryBtn.style.display = allowRetry ? '' : 'none';
+        };
+        var startedAt = Date.now();
+        var done = false;
+        var poll = function () {
+          if (done) return;
+          fetch('/api/health?t=' + Date.now(), { cache: 'no-store' })
+            .then(function (res) {
+              return res.json();
+            })
+            .then(function (data) {
+              if (done || !data) return;
+              if (data.error) {
+                done = true;
+                showError(String(data.error), data.hint ? String(data.hint) : 'ui-error.log', false);
+                return;
+              }
+              if (data.ok === true && !data.booting) {
+                done = true;
+                window.location.replace('/');
+                return;
+              }
+              if (data.phase) setPhase(data.phase);
+              schedule();
+            })
+            .catch(function () {
+              if (done) return;
+              if (Date.now() - startedAt > 25000) {
+                done = true;
+                showError(copy.timeout, 'ui-error.log', true);
+                return;
+              }
+              schedule();
+            });
+        };
+        var schedule = function () {
+          window.setTimeout(poll, 120);
+        };
+        schedule();
+      })();
+    </script>
+  </body>
+</html>
