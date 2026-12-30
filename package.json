@@ -1,6 +1,6 @@
 {
   "name": "@rizias/notion-vault",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Local-first Notion mirror with one database per project, read-only AgentReadView secret isolation, classified phrase hiding, 3-way diff/merge, web reader/editor, and fast CLI.",
   "keywords": [
     "notion",

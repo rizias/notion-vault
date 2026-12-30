@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+## [0.1.0] — 2026-12-30
+
 ### Added
 
 - Local read-only Notion mirror (`notion-vault` / `nvault`) with offline search.
