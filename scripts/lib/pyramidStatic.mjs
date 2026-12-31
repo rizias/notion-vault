@@ -31,7 +31,8 @@ const countEachCall = (node, filePath) => {
   const chain = unwrapCalleeChain(node.callee);
   if (!chain || !TEST_NAMES.has(chain.base) || chain.mods.at(-1) !== 'each') return null;
   if (!chain.mods.slice(0, -1).every((m) => MODIFIERS.has(m))) return null;
-  const arg = node.arguments?.[0];
+  const rawArg = node.arguments?.[0];
+  const arg = rawArg?.type === 'TSSatisfiesExpression' ? rawArg.expression : rawArg;
   if (arg?.type === 'ArrayExpression') {
     if (arg.elements.some((el) => el === null || el?.type === 'SpreadElement')) {
       throw new Error(`Unsupported sparse or spread element in .each array in ${filePath}; use literal cases.`);
